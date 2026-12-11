@@ -60,6 +60,10 @@ class TerminalService : Service() {
             this@TerminalService.runPackageCommand(packageName, install, callback)
         }
 
+        fun checkPackageInstalled(callback: (installed: Boolean?, error: String?) -> Unit) {
+            this@TerminalService.checkPythonPackageInstalled(callback)
+        }
+
         fun isPackageCommandInProgress(): Boolean = packageCommandInProgress
     }
 
@@ -243,59 +247,27 @@ class TerminalService : Service() {
         packageCommandInProgress = true
         try {
             bootstrapExecutor.execute {
-                var process: Process? = null
                 var success = false
                 var message: String
                 try {
-                    val prefixDirectory =
-                        TerminalBootstrapInstaller(applicationContext).installIfNeeded()
-                    val shell = File(prefixDirectory, "bin/bash")
                     val command = if (install) {
                         "pkg install -y python"
                     } else {
                         "pkg uninstall -y python"
                     }
-                    val processBuilder = ProcessBuilder(shell.absolutePath, "-c", command)
-                        .directory(filesDir)
-                        .redirectErrorStream(true)
-                    val processEnvironment = processBuilder.environment()
-                    processEnvironment.clear()
-                    terminalEnvironment(prefixDirectory).forEach { entry ->
-                        val separator = entry.indexOf('=')
-                        processEnvironment[entry.substring(0, separator)] =
-                            entry.substring(separator + 1)
-                    }
-                    val runningProcess = processBuilder.start()
-                    process = runningProcess
-
-                    val output = StringBuilder()
-                    runningProcess.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            output.append(line).append('\n')
-                            if (output.length > MAX_PACKAGE_COMMAND_OUTPUT_CHARS) {
-                                output.delete(
-                                    0,
-                                    output.length - MAX_PACKAGE_COMMAND_OUTPUT_CHARS,
-                                )
-                            }
-                        }
-                    }
-
-                    val exitCode = runningProcess.waitFor()
+                    val (exitCode, output) = executeTermuxCommand(command)
                     success = exitCode == 0
                     message = if (success) {
                         if (install) "Python installed successfully."
                         else "Python uninstalled successfully."
                     } else {
-                        val details = output.toString().trim()
+                        val details = output.trim()
                         buildString {
                             append("Package command failed with exit code $exitCode.")
                             if (details.isNotEmpty()) append('\n').append(details)
                         }
                     }
                 } catch (exception: Exception) {
-                    process?.destroy()
                     Log.e("TerminalService", "Unable to run the Python package command", exception)
                     message = exception.message ?: "Unable to run the Python package command."
                 }
@@ -319,6 +291,87 @@ class TerminalService : Service() {
                     stopSelf()
                 }
             }
+        }
+    }
+
+    private fun checkPythonPackageInstalled(
+        callback: (installed: Boolean?, error: String?) -> Unit,
+    ) {
+        startService(Intent(this, TerminalService::class.java))
+        try {
+            bootstrapExecutor.execute {
+                var installed: Boolean? = null
+                var error: String? = null
+                try {
+                    val (exitCode, output) =
+                        executeTermuxCommand("dpkg-query -W -f='\${Status}' python")
+                    installed = when {
+                        exitCode == 0 -> output.trim() == "install ok installed"
+                        output.contains("no packages found", ignoreCase = true) -> false
+                        else -> null
+                    }
+                    if (installed == null) {
+                        error = buildString {
+                            append("Unable to query the Python package status (exit code $exitCode).")
+                            output.trim().takeIf(String::isNotEmpty)?.let {
+                                append('\n').append(it)
+                            }
+                        }
+                    }
+                } catch (exception: Exception) {
+                    Log.e("TerminalService", "Unable to query the Python package status", exception)
+                    error = exception.message ?: "Unable to query the Python package status."
+                }
+
+                mainHandler.post {
+                    try {
+                        callback(installed, error)
+                    } finally {
+                        stopSelf()
+                    }
+                }
+            }
+        } catch (exception: RejectedExecutionException) {
+            Log.e("TerminalService", "Unable to queue the Python package status query", exception)
+            mainHandler.post {
+                try {
+                    callback(null, "Terminal service is shutting down. Try again.")
+                } finally {
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun executeTermuxCommand(command: String): Pair<Int, String> {
+        val prefixDirectory =
+            TerminalBootstrapInstaller(applicationContext).installIfNeeded()
+        val shell = File(prefixDirectory, "bin/bash")
+        val processBuilder = ProcessBuilder(shell.absolutePath, "-c", command)
+            .directory(filesDir)
+            .redirectErrorStream(true)
+        val processEnvironment = processBuilder.environment()
+        processEnvironment.clear()
+        terminalEnvironment(prefixDirectory).forEach { entry ->
+            val separator = entry.indexOf('=')
+            processEnvironment[entry.substring(0, separator)] = entry.substring(separator + 1)
+        }
+        val process = processBuilder.start()
+        try {
+            val output = StringBuilder()
+            process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    output.append(line).append('\n')
+                    if (output.length > MAX_PACKAGE_COMMAND_OUTPUT_CHARS) {
+                        output.delete(0, output.length - MAX_PACKAGE_COMMAND_OUTPUT_CHARS)
+                    }
+                }
+            }
+            return process.waitFor() to output.toString()
+        } catch (exception: Exception) {
+            process.destroy()
+            throw exception
         }
     }
 

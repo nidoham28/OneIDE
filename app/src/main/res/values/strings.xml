@@ -15,6 +15,7 @@
     <string name="plugins_install">Install</string>
     <string name="plugins_uninstall">Uninstall</string>
     <string name="plugins_retry">Retry</string>
+    <string name="plugins_checking">Checking…</string>
     <string name="plugins_installing">Installing…</string>
     <string name="plugins_uninstalling">Uninstalling…</string>
 </resources>

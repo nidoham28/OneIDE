@@ -65,6 +65,7 @@ private const val STATUS_NOT_INSTALLED = "not_installed"
 private const val STATUS_INSTALLING = "installing"
 private const val STATUS_UNINSTALLING = "uninstalling"
 private const val STATUS_FAILED = "failed"
+private const val STATUS_CHECKING = "checking"
 
 private data class Plugin(
     val id: String,
@@ -108,6 +109,7 @@ fun PluginPage(title: String, description: String) {
     var pythonError by remember(pluginPreferences) {
         mutableStateOf(pluginPreferences.getString(PYTHON_ERROR_KEY, null))
     }
+    var isCheckingPython by remember { mutableStateOf(true) }
     var terminalBinder by remember { mutableStateOf<TerminalService.TerminalBinder?>(null) }
 
     fun restoreStablePythonStatus() {
@@ -120,21 +122,51 @@ fun PluginPage(title: String, description: String) {
         }
     }
 
+    fun refreshPythonInstalled(binder: TerminalService.TerminalBinder) {
+        isCheckingPython = true
+        binder.checkPackageInstalled { installed, error ->
+            isCheckingPython = false
+            if (installed == null) {
+                val message = error ?: "Unable to query the Python package status."
+                pythonStatus = STATUS_FAILED
+                pythonError = message
+                pluginPreferences.edit {
+                    putString(PYTHON_STATUS_KEY, STATUS_FAILED)
+                        .putString(PYTHON_ERROR_KEY, message)
+                }
+            } else {
+                isPythonInstalled = installed
+                pythonStatus = if (installed) STATUS_INSTALLED else STATUS_NOT_INSTALLED
+                pythonError = null
+                pluginPreferences.edit {
+                    putBoolean(PYTHON_INSTALLED_KEY, installed)
+                        .putString(PYTHON_STATUS_KEY, pythonStatus)
+                        .remove(PYTHON_ERROR_KEY)
+                }
+            }
+        }
+    }
+
     val serviceConnection = remember(appContext) {
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 val connectedBinder = binder as? TerminalService.TerminalBinder
                 terminalBinder = connectedBinder
-                if (connectedBinder != null &&
-                    (pythonStatus == STATUS_INSTALLING || pythonStatus == STATUS_UNINSTALLING) &&
-                    !connectedBinder.isPackageCommandInProgress()
-                ) {
-                    restoreStablePythonStatus()
+                if (connectedBinder == null) {
+                    isCheckingPython = false
+                } else if (connectedBinder.isPackageCommandInProgress()) {
+                    isCheckingPython = false
+                } else {
+                    if (pythonStatus == STATUS_INSTALLING || pythonStatus == STATUS_UNINSTALLING) {
+                        restoreStablePythonStatus()
+                    }
+                    refreshPythonInstalled(connectedBinder)
                 }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 terminalBinder = null
+                isCheckingPython = false
                 if (pythonStatus == STATUS_INSTALLING || pythonStatus == STATUS_UNINSTALLING) {
                     restoreStablePythonStatus()
                 }
@@ -148,6 +180,7 @@ fun PluginPage(title: String, description: String) {
             serviceConnection,
             Context.BIND_AUTO_CREATE,
         )
+        if (!bound) isCheckingPython = false
         onDispose {
             if (bound) appContext.unbindService(serviceConnection)
         }
@@ -284,8 +317,8 @@ fun PluginPage(title: String, description: String) {
                     PluginListItem(
                         plugin = plugin,
                         isInstalled = isInstalled,
-                        actionEnabled = !isBusy && terminalBinder != null,
-                        operationStatus = pythonStatus,
+                        actionEnabled = !isBusy && !isCheckingPython && terminalBinder != null,
+                        operationStatus = if (isCheckingPython) STATUS_CHECKING else pythonStatus,
                         onInstallClick = click@{
                             val commandBinder = terminalBinder
                             if (commandBinder == null) {
@@ -423,6 +456,7 @@ private fun PluginListItem(
 @Composable
 private fun operationButtonLabel(operationStatus: String, isInstalled: Boolean): String =
     when (operationStatus) {
+        STATUS_CHECKING -> stringResource(R.string.plugins_checking)
         STATUS_INSTALLING -> stringResource(R.string.plugins_installing)
         STATUS_UNINSTALLING -> stringResource(R.string.plugins_uninstalling)
         STATUS_FAILED -> stringResource(R.string.plugins_retry)
