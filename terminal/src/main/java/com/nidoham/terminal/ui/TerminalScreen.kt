@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.graphics.Color as AndroidColor
 import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
@@ -45,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
@@ -71,6 +71,7 @@ fun TerminalScreen(
     var controlKeyPressed by remember { mutableStateOf(false) }
     var altKeyPressed by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val terminalBackground = MaterialTheme.colorScheme.background
     val bootstrapLoadingMessage = when {
         statusMessage.startsWith("Extracting terminal bootstrap") -> "Unzipping terminal files…"
         statusMessage.startsWith("Preparing cached terminal rootfs") -> "Preparing saved terminal files…"
@@ -90,7 +91,10 @@ fun TerminalScreen(
 
             override fun onSessionReady(session: TerminalSession) {
                 terminalSession = session
-                terminalView?.attachSession(session)
+                terminalView?.let { view ->
+                    view.attachSession(session)
+                    setTerminalBackground(view, terminalBackground)
+                }
                 statusMessage = ""
             }
 
@@ -158,7 +162,7 @@ fun TerminalScreen(
             .statusBarsPadding()
             .then(if (reserveNavigationBarSpace) Modifier.navigationBarsPadding() else Modifier)
             .imePadding()
-            .background(Color.Black)
+            .background(terminalBackground)
     ) {
         if (statusMessage.startsWith("Bootstrap failed")) {
             Row(
@@ -179,38 +183,51 @@ fun TerminalScreen(
             }
         }
 
-        AndroidView(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(Color.Black),
-            factory = { viewContext ->
-                TerminalView(viewContext, null).apply {
-                    isFocusable = true
-                    isFocusableInTouchMode = true
-                    setBackgroundColor(AndroidColor.BLACK)
-                    setTerminalViewClient(
-                        createTerminalViewClient(
-                            viewContext,
-                            this,
-                            { controlKeyPressed },
-                            { altKeyPressed },
-                            { controlKeyPressed = false },
-                            { altKeyPressed = false },
-                        ),
-                    )
-                    setTextSize(17)
-                    setTerminalCursorBlinkerRate(500)
-                    terminalView = this
-                    terminalSession?.let(::attachSession)
-                }
-            },
-            update = { view ->
-                if (view.currentSession !== terminalSession) {
-                    terminalSession?.let(view::attachSession)
-                }
-            },
-        )
+        val session = terminalSession
+        if (session == null) {
+            // TerminalView draws black before its emulator session is attached.
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(terminalBackground),
+            )
+        } else {
+            AndroidView(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(terminalBackground),
+                factory = { viewContext ->
+                    TerminalView(viewContext, null).apply {
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        setBackgroundColor(terminalBackground.toArgb())
+                        setTerminalViewClient(
+                            createTerminalViewClient(
+                                viewContext,
+                                this,
+                                { controlKeyPressed },
+                                { altKeyPressed },
+                                { controlKeyPressed = false },
+                                { altKeyPressed = false },
+                            ),
+                        )
+                        setTextSize(17)
+                        setTerminalCursorBlinkerRate(500)
+                        terminalView = this
+                        attachSession(session)
+                        setTerminalBackground(this, terminalBackground)
+                    }
+                },
+                update = { view ->
+                    if (view.currentSession !== session) {
+                        view.attachSession(session)
+                    }
+                    setTerminalBackground(view, terminalBackground)
+                },
+            )
+        }
 
         TerminalExtraKeys(
             controlKeyPressed = controlKeyPressed,
@@ -231,6 +248,19 @@ fun TerminalScreen(
         BootstrapLoadingDialog(bootstrapLoadingMessage)
     }
 }
+
+private fun setTerminalBackground(view: TerminalView, background: Color) {
+    val backgroundColor = background.toArgb()
+    view.setBackgroundColor(backgroundColor)
+    val terminalColors = view.mEmulator?.mColors?.mCurrentColors ?: return
+    if (terminalColors[TERMINAL_BACKGROUND_COLOR_INDEX] != backgroundColor) {
+        terminalColors[TERMINAL_BACKGROUND_COLOR_INDEX] = backgroundColor
+        view.onScreenUpdated()
+    }
+}
+
+// Termux reserves palette index 257 for the default terminal background.
+private const val TERMINAL_BACKGROUND_COLOR_INDEX = 257
 
 @Composable
 private fun BootstrapLoadingDialog(message: String) {
@@ -313,7 +343,7 @@ private fun TerminalExtraKeys(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
             .padding(bottom = 2.dp),
     ) {
         terminalExtraKeyRows.forEach { row ->

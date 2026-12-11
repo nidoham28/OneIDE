@@ -60,6 +60,9 @@ fun MainScreen() {
                 )
 
                 MainTab.Terminal -> TerminalPage(
+                    /**
+                     *  Empty constructions needs
+                     */
                 )
 
                 MainTab.Learn -> LearnPage(
