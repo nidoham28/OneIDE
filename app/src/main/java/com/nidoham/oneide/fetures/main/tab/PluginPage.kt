@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,7 +46,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -72,7 +75,7 @@ private data class Plugin(
     val name: String,
     val description: String,
     val category: String,
-    val logo: String,
+    val logo: Int,
 )
 
 private val pluginCatalog = listOf(
@@ -81,7 +84,7 @@ private val pluginCatalog = listOf(
         name = "Python",
         description = "Python language support, linting, and quick fixes.",
         category = "Languages",
-        logo = "Py",
+        logo = R.drawable.lang_python,
     ),
 )
 
@@ -401,9 +404,11 @@ private fun PluginListItem(
                 Box(
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = plugin.logo,
-                        style = MaterialTheme.typography.labelLarge,
+                    Image(
+                        modifier = Modifier.size(45.dp),
+                        painter = painterResource(plugin.logo),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit
                     )
                 }
             }
