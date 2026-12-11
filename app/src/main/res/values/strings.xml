@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">One IDE</string>
+    <string name="splash_subtitle">Your development environment</string>
 </resources>

@@ -11,7 +11,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,14 +21,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.nidoham.terminal.TerminalService
 import com.termux.terminal.TerminalSession
@@ -48,8 +64,16 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
     var terminalView by remember { mutableStateOf<TerminalView?>(null) }
     var terminalSession by remember { mutableStateOf<TerminalSession?>(null) }
     var service by remember { mutableStateOf<TerminalService.TerminalBinder?>(null) }
-    var statusMessage by remember { mutableStateOf("Connecting") }
-    var fontSize by remember { mutableStateOf(14) }
+    var statusMessage by remember { mutableStateOf("") }
+    var controlKeyPressed by remember { mutableStateOf(false) }
+    var altKeyPressed by remember { mutableStateOf(false) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val bootstrapLoadingMessage = when {
+        statusMessage.startsWith("Extracting terminal bootstrap") -> "Unzipping terminal files…"
+        statusMessage.startsWith("Preparing cached terminal rootfs") -> "Preparing saved terminal files…"
+        statusMessage.startsWith("Installing terminal bootstrap") -> "Preparing terminal files…"
+        else -> null
+    }
 
     val listener = remember {
         object : TerminalService.Listener {
@@ -64,7 +88,7 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
             override fun onSessionReady(session: TerminalSession) {
                 terminalSession = session
                 terminalView?.attachSession(session)
-                statusMessage = "Session attached"
+                statusMessage = ""
             }
 
             override fun onSessionUpdated(session: TerminalSession) {
@@ -118,71 +142,223 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    LaunchedEffect(terminalSession, terminalView) {
+        if (terminalSession != null && terminalView != null) {
+            terminalView?.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .imePadding()
             .background(Color.Black)
     ) {
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = statusMessage,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (statusMessage.startsWith("Bootstrap failed")) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            if (statusMessage.startsWith("Bootstrap failed")) {
+        if (statusMessage.startsWith("Bootstrap failed")) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = statusMessage,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
                 TextButton(onClick = { service?.retryBootstrap() }) {
                     Text("Retry")
                 }
             }
         }
 
-        Surface(
+        AndroidView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, top = 20.dp, bottom = 8.dp),
-            color = Color.Black,
-            shape = RoundedCornerShape(12.dp),
+                .background(Color.Black),
+            factory = { viewContext ->
+                TerminalView(viewContext, null).apply {
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    setBackgroundColor(AndroidColor.BLACK)
+                    setTerminalViewClient(
+                        createTerminalViewClient(
+                            viewContext,
+                            this,
+                            { controlKeyPressed },
+                            { altKeyPressed },
+                            { controlKeyPressed = false },
+                            { altKeyPressed = false },
+                        ),
+                    )
+                    setTextSize(17)
+                    setTerminalCursorBlinkerRate(500)
+                    terminalView = this
+                    terminalSession?.let(::attachSession)
+                }
+            },
+            update = { view ->
+                if (view.currentSession !== terminalSession) {
+                    terminalSession?.let(view::attachSession)
+                }
+            },
+        )
+
+        TerminalExtraKeys(
+            controlKeyPressed = controlKeyPressed,
+            altKeyPressed = altKeyPressed,
+            onKeyPressed = { key ->
+                if (key.isControlModifier) {
+                    controlKeyPressed = !controlKeyPressed
+                } else if (key.isAltModifier) {
+                    altKeyPressed = !altKeyPressed
+                } else {
+                    service?.sendInput(key.input)
+                }
+            },
+        )
+    }
+
+    if (bootstrapLoadingMessage != null) {
+        BootstrapLoadingDialog(bootstrapLoadingMessage)
+    }
+}
+
+@Composable
+private fun BootstrapLoadingDialog(message: String) {
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(min = 280.dp, max = 320.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xFF25262B),
+            shadowElevation = 12.dp,
         ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { viewContext ->
-                    TerminalView(viewContext, null).apply {
-                        isFocusable = true
-                        isFocusableInTouchMode = true
-                        setBackgroundColor(AndroidColor.BLACK)
-                        setTerminalViewClient(createTerminalViewClient(viewContext, this))
-                        setTextSize(fontSize)
-                        setTerminalCursorBlinkerRate(500)
-                        terminalView = this
-                        terminalSession?.let(::attachSession)
-                    }
-                },
-                update = { view ->
-                    if (view.currentSession !== terminalSession) {
-                        terminalSession?.let(view::attachSession)
-                    }
-                    view.setTextSize(fontSize)
-                },
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(28.dp),
+                    color = Color(0xFF3390EC),
+                    strokeWidth = 3.dp,
+                )
+                Spacer(Modifier.width(20.dp))
+                Column(verticalArrangement = Arrangement.Center) {
+                    Text(
+                        text = "Loading terminal",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = message,
+                        color = Color(0xFFB7B8BD),
+                        fontSize = 14.sp,
+                    )
+                }
+            }
         }
     }
 }
 
-private fun createTerminalViewClient(context: Context, view: TerminalView) =
+private data class TerminalExtraKey(
+    val label: String,
+    val input: String = "",
+    val isControlModifier: Boolean = false,
+    val isAltModifier: Boolean = false,
+)
+
+private val terminalExtraKeyRows = listOf(
+    listOf(
+        TerminalExtraKey("ESC", "\u001b"),
+        TerminalExtraKey("/", "/"),
+        TerminalExtraKey("-", "-"),
+        TerminalExtraKey("HOME", "\u001b[H"),
+        TerminalExtraKey("↑", "\u001b[A"),
+        TerminalExtraKey("END", "\u001b[F"),
+        TerminalExtraKey("PGUP", "\u001b[5~"),
+    ),
+    listOf(
+        TerminalExtraKey("TAB", "\t"),
+        TerminalExtraKey("CTRL", isControlModifier = true),
+        TerminalExtraKey("ALT", isAltModifier = true),
+        TerminalExtraKey("←", "\u001b[D"),
+        TerminalExtraKey("↓", "\u001b[B"),
+        TerminalExtraKey("→", "\u001b[C"),
+        TerminalExtraKey("PGDN", "\u001b[6~"),
+    ),
+)
+
+@Composable
+private fun TerminalExtraKeys(
+    controlKeyPressed: Boolean,
+    altKeyPressed: Boolean,
+    onKeyPressed: (TerminalExtraKey) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black)
+            .padding(bottom = 2.dp),
+    ) {
+        terminalExtraKeyRows.forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                row.forEach { key ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                            .clickable(
+                                role = Role.Button,
+                                onClick = { onKeyPressed(key) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = key.label,
+                            color = if ((key.isControlModifier && controlKeyPressed) ||
+                                (key.isAltModifier && altKeyPressed)
+                            ) {
+                                Color(0xFF9AA0B4)
+                            } else {
+                                Color.White
+                            },
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            letterSpacing = 1.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun createTerminalViewClient(
+    context: Context,
+    view: TerminalView,
+    isControlKeyPressed: () -> Boolean,
+    isAltKeyPressed: () -> Boolean,
+    onControlKeyConsumed: () -> Unit,
+    onAltKeyConsumed: () -> Unit,
+) =
     object : TerminalViewClient {
         override fun onScale(scale: Float): Float = scale
 
@@ -211,15 +387,19 @@ private fun createTerminalViewClient(context: Context, view: TerminalView) =
 
         override fun onLongPress(event: MotionEvent): Boolean = false
 
-        override fun readControlKey(): Boolean = false
+        override fun readControlKey(): Boolean = isControlKeyPressed()
 
-        override fun readAltKey(): Boolean = false
+        override fun readAltKey(): Boolean = isAltKeyPressed()
 
         override fun readShiftKey(): Boolean = false
 
         override fun readFnKey(): Boolean = false
 
-        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
+        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+            if (ctrlDown) onControlKeyConsumed()
+            if (isAltKeyPressed()) onAltKeyConsumed()
+            return false
+        }
 
         override fun onEmulatorSet() {
             view.setTerminalCursorBlinkerState(true, false)

@@ -14,15 +14,23 @@ import java.util.zip.ZipInputStream
 internal class TerminalBootstrapInstaller(private val context: Context) {
     private val prefixDirectory = File(context.filesDir, "usr")
     private val stagingDirectory = File(context.filesDir, ".usr-bootstrap-staging")
+    private val setupMarker = File(context.filesDir, ".oneide-rootfs-ready")
     private val symlinks = mutableListOf<Pair<String, String>>()
 
+    fun hasInstalledRootfs(): Boolean = isInstalled(prefixDirectory)
+
+    fun hasPreparedRootfs(): Boolean =
+        isInstalled(prefixDirectory) &&
+            setupMarker.isFile &&
+            setupMarker.readText(Charsets.UTF_8) == ROOTFS_SETUP_MARKER
+
     fun installIfNeeded(): File {
+        if (hasPreparedRootfs()) {
+            return prefixDirectory
+        }
         if (isInstalled(prefixDirectory)) {
-            relocateTextFiles(prefixDirectory)
-            relocateAptShellPaths(prefixDirectory)
-            prepareAptDirectories(prefixDirectory)
-            writePackageRebaseHook(prefixDirectory)
-            writeAptConfiguration(prefixDirectory)
+            prepareInstalledRootfs()
+            writeSetupMarker()
             return prefixDirectory
         }
         if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) {
@@ -53,6 +61,7 @@ internal class TerminalBootstrapInstaller(private val context: Context) {
             if (!stagingDirectory.renameTo(prefixDirectory)) {
                 throw IOException("Unable to move the extracted bootstrap into the terminal prefix.")
             }
+            writeSetupMarker()
             installed = true
             return prefixDirectory
         } finally {
@@ -60,6 +69,18 @@ internal class TerminalBootstrapInstaller(private val context: Context) {
                 stagingDirectory.deleteRecursively()
             }
         }
+    }
+
+    private fun prepareInstalledRootfs() {
+        relocateTextFiles(prefixDirectory)
+        relocateAptShellPaths(prefixDirectory)
+        prepareAptDirectories(prefixDirectory)
+        writePackageRebaseHook(prefixDirectory)
+        writeAptConfiguration(prefixDirectory)
+    }
+
+    private fun writeSetupMarker() {
+        setupMarker.writeText(ROOTFS_SETUP_MARKER, Charsets.UTF_8)
     }
 
     private fun extractBootstrap() {
@@ -417,5 +438,6 @@ internal class TerminalBootstrapInstaller(private val context: Context) {
         const val MAX_SYMLINKS_BYTES = 2 * 1024 * 1024
         const val MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024L
         const val MAX_UNPACKED_BYTES = 512 * 1024 * 1024L
+        const val ROOTFS_SETUP_MARKER = "oneide-rootfs-setup-v1"
     }
 }

@@ -43,6 +43,11 @@ class TerminalService : Service() {
         fun sendControl(codePoint: Int) {
             terminalSession?.writeCodePoint(false, codePoint)
         }
+
+        fun sendInput(input: String) {
+            val bytes = input.toByteArray(Charsets.UTF_8)
+            terminalSession?.write(bytes, 0, bytes.size)
+        }
     }
 
     private val binder = TerminalBinder()
@@ -157,10 +162,20 @@ class TerminalService : Service() {
             return
         }
 
-        listener?.onBootstrapStatusChanged("Extracting terminal bootstrap…")
+        val installer = TerminalBootstrapInstaller(applicationContext)
         bootstrapExecutor.execute {
             try {
-                val prefixDirectory = TerminalBootstrapInstaller(applicationContext).installIfNeeded()
+                val hasInstalledRootfs = installer.hasInstalledRootfs()
+                val status = when {
+                    !hasInstalledRootfs -> "Extracting terminal bootstrap…"
+                    installer.hasPreparedRootfs() -> "Loading cached terminal rootfs…"
+                    else -> "Preparing cached terminal rootfs…"
+                }
+                mainHandler.post {
+                    if (!serviceDestroyed) listener?.onBootstrapStatusChanged(status)
+                }
+
+                val prefixDirectory = installer.installIfNeeded()
                 mainHandler.post {
                     synchronized(bootstrapLock) {
                         bootstrapInProgress = false
@@ -227,6 +242,7 @@ class TerminalService : Service() {
             "TERMINFO=${File(prefixDirectory, "share/terminfo").absolutePath}",
             "TERMINFO_DIRS=${File(prefixDirectory, "share/terminfo").absolutePath}",
             "TERM=xterm-256color",
+            """PS1=\[\e[32m\]\w\[\e[0m\] \[\e[1m\]\$\[\e[0m\] """,
         )
         val termuxExec = File(libraryDirectory, "libtermux-exec.so")
         if (termuxExec.isFile) {
