@@ -59,7 +59,10 @@ import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 
 @Composable
-fun TerminalScreen(modifier: Modifier = Modifier) {
+fun TerminalScreen(
+    modifier: Modifier = Modifier,
+    reserveNavigationBarSpace: Boolean = true,
+) {
     val context = LocalContext.current
     var terminalView by remember { mutableStateOf<TerminalView?>(null) }
     var terminalSession by remember { mutableStateOf<TerminalSession?>(null) }
@@ -153,7 +156,7 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .then(if (reserveNavigationBarSpace) Modifier.navigationBarsPadding() else Modifier)
             .imePadding()
             .background(Color.Black)
     ) {

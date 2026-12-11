@@ -1,4 +1,11 @@
 <resources>
     <string name="app_name">One IDE</string>
     <string name="splash_subtitle">Your development environment</string>
+    <string name="main_tab_projects">Project</string>
+    <string name="main_tab_plugins">Plugins</string>
+    <string name="main_tab_terminal">Terminal</string>
+    <string name="main_tab_learn">Learn</string>
+    <string name="main_projects_empty">Your projects will appear here.</string>
+    <string name="main_plugins_empty">Discover and manage plugins here.</string>
+    <string name="main_learn_empty">Guides and tutorials are coming soon.</string>
 </resources>
