@@ -33,6 +33,7 @@ fun ConsoleScreen(
             reserveStatusBarSpace = false,
             initialCommand = command,
             readOnly = false,
+            showExtraKeys = false,
         )
     }
 }

@@ -65,6 +65,7 @@ fun TerminalScreen(
     reserveStatusBarSpace: Boolean = true,
     initialCommand: String? = null,
     readOnly: Boolean = false,
+    showExtraKeys: Boolean = true,
 ) {
     val context = LocalContext.current
     var terminalView by remember { mutableStateOf<TerminalView?>(null) }
@@ -246,7 +247,7 @@ fun TerminalScreen(
             )
         }
 
-        if (!readOnly) {
+        if (!readOnly && showExtraKeys) {
             TerminalExtraKeys(
                 controlKeyPressed = controlKeyPressed,
                 altKeyPressed = altKeyPressed,
