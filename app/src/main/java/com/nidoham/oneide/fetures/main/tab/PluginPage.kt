@@ -59,8 +59,8 @@ import kotlinx.coroutines.delay
 import androidx.core.content.edit
 import kotlin.time.Duration.Companion.milliseconds
 
-private const val PLUGIN_PREFERENCES = "plugin_preferences"
-private const val PYTHON_INSTALLED_KEY = "plugin_python_installed"
+internal const val PLUGIN_PREFERENCES = "plugin_preferences"
+internal const val PYTHON_INSTALLED_KEY = "plugin_python_installed"
 private const val PYTHON_STATUS_KEY = "plugin_python_status"
 private const val PYTHON_ERROR_KEY = "plugin_python_error"
 private const val STATUS_INSTALLED = "installed"

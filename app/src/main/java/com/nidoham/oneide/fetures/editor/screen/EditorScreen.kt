@@ -1,0 +1,420 @@
+package com.nidoham.oneide.fetures.editor.screen
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowRight
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nidoham.oneide.R
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditorScreen(
+    projectName: String,
+    projectPath: String,
+    language: String,
+    onBack: () -> Unit,
+) {
+    val initialFileName = remember(language) { defaultFileName(language) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
+    val drawerMaxWidth = screenWidth * 0.7f
+    val runUnavailableMessage = stringResource(R.string.editor_run_unavailable)
+    val filesUnavailableMessage = stringResource(R.string.editor_files_unavailable)
+    val sourceBuffersSaver = remember {
+        listSaver<Map<String, String>, String>(
+            save = { buffers -> buffers.flatMap { listOf(it.key, it.value) } },
+            restore = { values ->
+                values.chunked(2).associate { pair -> pair[0] to pair[1] }
+            },
+        )
+    }
+    var activeFileName by rememberSaveable(projectPath) {
+        mutableStateOf(initialFileName)
+    }
+    var openFiles by rememberSaveable(
+        projectPath,
+        stateSaver = listSaver(
+            save = { files -> files },
+            restore = { files -> files },
+        ),
+    ) {
+        mutableStateOf(listOf(initialFileName))
+    }
+    var sourceBuffers by rememberSaveable(projectPath, stateSaver = sourceBuffersSaver) {
+        mutableStateOf(mapOf(initialFileName to ""))
+    }
+    var treeRefresh by remember(projectPath) { mutableStateOf(0) }
+
+    fun showMessage(message: String) {
+        coroutineScope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    fun openProjectFile(relativePath: String) {
+        try {
+            val root = File(projectPath).canonicalFile
+            val file = File(root, relativePath).canonicalFile
+            if (!file.toPath().startsWith(root.toPath()) || !file.isFile) {
+                showMessage(context.getString(R.string.editor_file_open_error, relativePath))
+                return
+            }
+            sourceBuffers = sourceBuffers + (relativePath to file.readText())
+            if (relativePath !in openFiles) openFiles = openFiles + relativePath
+            activeFileName = relativePath
+            coroutineScope.launch { drawerState.close() }
+        } catch (_: IOException) {
+            showMessage(context.getString(R.string.editor_file_open_error, relativePath))
+        } catch (_: SecurityException) {
+            showMessage(context.getString(R.string.editor_file_open_error, relativePath))
+        }
+    }
+
+    fun saveActiveFile() {
+        try {
+            val root = File(projectPath).canonicalFile
+            val file = File(root, activeFileName).canonicalFile
+            if (!file.toPath().startsWith(root.toPath()) || file == root) {
+                showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
+                return
+            }
+            file.writeText(sourceBuffers[activeFileName].orEmpty())
+            treeRefresh += 1
+            showMessage(context.getString(R.string.editor_file_save_success, activeFileName))
+        } catch (_: IOException) {
+            showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
+        } catch (_: SecurityException) {
+            showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
+        }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(modifier = Modifier.widthIn(max = drawerMaxWidth)) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(projectName, style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            projectPath,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    HorizontalDivider()
+                    ProjectFileTreeEntry(
+                        file = File(projectPath),
+                        projectRoot = File(projectPath),
+                        displayName = projectName,
+                        depth = 0,
+                        activeFileName = activeFileName,
+                        treeRefresh = treeRefresh,
+                        onFileClick = ::openProjectFile,
+                        onReadFailure = { showMessage(filesUnavailableMessage) },
+                    )
+                }
+            }
+        },
+    ) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(projectName, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                language,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { coroutineScope.launch { drawerState.open() } },
+                        ) {
+                            Icon(
+                                Icons.Filled.Menu,
+                                contentDescription = stringResource(R.string.editor_open_drawer),
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showMessage(runUnavailableMessage) }) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(R.string.editor_run),
+                                tint = Color(0xFF2E9D58),
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                        IconButton(onClick = {}) {
+                            Icon(
+                                Icons.Filled.FolderOpen,
+                                contentDescription = stringResource(R.string.editor_open_project_files),
+                            )
+                        }
+                        IconButton(onClick = ::saveActiveFile) {
+                            Icon(
+                                Icons.Filled.Save,
+                                contentDescription = stringResource(R.string.editor_save),
+                            )
+                        }
+                        IconButton(onClick = {}) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = stringResource(R.string.editor_options),
+                            )
+                        }
+                    },
+                )
+            },
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+        ) { contentPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(contentPadding),
+            ) {
+                PrimaryScrollableTabRow(
+                    selectedTabIndex = openFiles.indexOf(activeFileName).coerceAtLeast(0),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    edgePadding = 8.dp,
+                ) {
+                    openFiles.forEachIndexed { index, fileName ->
+                        Tab(
+                            selected = index == openFiles.indexOf(activeFileName),
+                            onClick = { activeFileName = fileName },
+                            text = { Text(fileName) },
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    val source = sourceBuffers[activeFileName].orEmpty()
+                    if (source.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.editor_start_coding),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    BasicTextField(
+                        value = source,
+                        onValueChange = { sourceBuffers = sourceBuffers + (activeFileName to it) },
+                        modifier = Modifier.fillMaxSize(),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 22.sp,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    )
+                }
+            }
+
+        }
+    }
+}
+
+@Composable
+private fun ProjectFileTreeEntry(
+    file: File,
+    projectRoot: File,
+    displayName: String = file.name,
+    depth: Int,
+    activeFileName: String,
+    treeRefresh: Int,
+    onFileClick: (String) -> Unit,
+    onReadFailure: () -> Unit,
+) {
+    val isDirectory = file.isDirectory
+    val relativePath = if (file.absolutePath == projectRoot.absolutePath) {
+        ""
+    } else {
+        file.relativeTo(projectRoot).path
+    }
+    var expanded by rememberSaveable(file.absolutePath) {
+        mutableStateOf(depth == 0 && isDirectory)
+    }
+    var children by remember(file.absolutePath) { mutableStateOf(emptyList<File>()) }
+
+    LaunchedEffect(file.absolutePath, expanded, treeRefresh) {
+        if (isDirectory && expanded) {
+            val entries = try {
+                file.listFiles()?.sortedWith(
+                    compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() },
+                )
+            } catch (_: SecurityException) {
+                null
+            }
+            if (entries == null) {
+                onReadFailure()
+            } else {
+                children = entries
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                if (isDirectory) {
+                    expanded = !expanded
+                } else {
+                    onFileClick(relativePath)
+                }
+            }
+            .padding(start = (8 + depth * 16).dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isDirectory) {
+            Icon(
+                imageVector = if (expanded) {
+                    Icons.Filled.ExpandMore
+                } else {
+                    Icons.AutoMirrored.Filled.ArrowRight
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = if (expanded) Icons.Filled.FolderOpen else Icons.Filled.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+        } else {
+            Spacer(Modifier.width(22.dp))
+            Icon(
+                imageVector = Icons.Filled.Description,
+                contentDescription = null,
+                tint = if (relativePath == activeFileName) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = displayName,
+            color = if (!isDirectory && relativePath == activeFileName) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+        )
+    }
+
+    if (isDirectory && expanded) {
+        if (children.isEmpty()) {
+            Text(
+                text = stringResource(R.string.editor_no_files),
+                modifier = Modifier.padding(start = (32 + depth * 16).dp, top = 4.dp, bottom = 8.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        } else {
+            children.forEach { child ->
+                ProjectFileTreeEntry(
+                    file = child,
+                    projectRoot = projectRoot,
+                    depth = depth + 1,
+                    activeFileName = activeFileName,
+                    treeRefresh = treeRefresh,
+                    onFileClick = onFileClick,
+                    onReadFailure = onReadFailure,
+                )
+            }
+        }
+    }
+}
+
+private fun defaultFileName(language: String): String = when (language.lowercase()) {
+    "python" -> "main.py"
+    "kotlin" -> "Main.kt"
+    "java" -> "Main.java"
+    "javascript" -> "index.js"
+    "typescript" -> "index.ts"
+    else -> "main.txt"
+}
+

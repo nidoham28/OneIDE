@@ -34,7 +34,7 @@ import com.nidoham.oneide.fetures.main.tab.TerminalPage
 import com.nidoham.terminal.ui.TerminalScreen
 
 @Composable
-fun MainScreen() {
+fun MainScreen(onOpenEditor: (String, String, String) -> Unit) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.Project) }
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
@@ -49,10 +49,7 @@ fun MainScreen() {
                 .fillMaxWidth(),
         ) {
             when (selectedTab) {
-                MainTab.Project -> ProjectPage(
-                    title = stringResource(selectedTab.title),
-                    description = stringResource(R.string.main_projects_empty),
-                )
+                MainTab.Project -> ProjectPage(onOpenEditor = onOpenEditor)
 
                 MainTab.Plugins -> PluginPage(
                     title = stringResource(selectedTab.title),
