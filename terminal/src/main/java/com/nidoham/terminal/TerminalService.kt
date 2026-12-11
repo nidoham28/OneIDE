@@ -13,6 +13,9 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+
+private const val MAX_PACKAGE_COMMAND_OUTPUT_CHARS = 8 * 1024
 
 class TerminalService : Service() {
     interface Listener {
@@ -48,6 +51,16 @@ class TerminalService : Service() {
             val bytes = input.toByteArray(Charsets.UTF_8)
             terminalSession?.write(bytes, 0, bytes.size)
         }
+
+        fun runPackageCommand(
+            packageName: String,
+            install: Boolean,
+            callback: (success: Boolean, message: String) -> Unit,
+        ) {
+            this@TerminalService.runPackageCommand(packageName, install, callback)
+        }
+
+        fun isPackageCommandInProgress(): Boolean = packageCommandInProgress
     }
 
     private val binder = TerminalBinder()
@@ -61,6 +74,8 @@ class TerminalService : Service() {
     private var bootstrapInProgress = false
     @Volatile
     private var serviceDestroyed = false
+    @Volatile
+    private var packageCommandInProgress = false
 
     private val terminalSessionClient = object : TerminalSessionClient {
         override fun onTextChanged(changedSession: TerminalSession) {
@@ -129,6 +144,8 @@ class TerminalService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopSession()
@@ -207,6 +224,104 @@ class TerminalService : Service() {
         }
     }
 
+    private fun runPackageCommand(
+        packageName: String,
+        install: Boolean,
+        callback: (success: Boolean, message: String) -> Unit,
+    ) {
+        if (packageName != "python") {
+            mainHandler.post {
+                try {
+                    callback(false, "Unsupported package: $packageName")
+                } finally {
+                    stopSelf()
+                }
+            }
+            return
+        }
+
+        packageCommandInProgress = true
+        try {
+            bootstrapExecutor.execute {
+                var process: Process? = null
+                var success = false
+                var message: String
+                try {
+                    val prefixDirectory =
+                        TerminalBootstrapInstaller(applicationContext).installIfNeeded()
+                    val shell = File(prefixDirectory, "bin/bash")
+                    val command = if (install) {
+                        "pkg install -y python"
+                    } else {
+                        "pkg uninstall -y python"
+                    }
+                    val processBuilder = ProcessBuilder(shell.absolutePath, "-c", command)
+                        .directory(filesDir)
+                        .redirectErrorStream(true)
+                    val processEnvironment = processBuilder.environment()
+                    processEnvironment.clear()
+                    terminalEnvironment(prefixDirectory).forEach { entry ->
+                        val separator = entry.indexOf('=')
+                        processEnvironment[entry.substring(0, separator)] =
+                            entry.substring(separator + 1)
+                    }
+                    val runningProcess = processBuilder.start()
+                    process = runningProcess
+
+                    val output = StringBuilder()
+                    runningProcess.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            output.append(line).append('\n')
+                            if (output.length > MAX_PACKAGE_COMMAND_OUTPUT_CHARS) {
+                                output.delete(
+                                    0,
+                                    output.length - MAX_PACKAGE_COMMAND_OUTPUT_CHARS,
+                                )
+                            }
+                        }
+                    }
+
+                    val exitCode = runningProcess.waitFor()
+                    success = exitCode == 0
+                    message = if (success) {
+                        if (install) "Python installed successfully."
+                        else "Python uninstalled successfully."
+                    } else {
+                        val details = output.toString().trim()
+                        buildString {
+                            append("Package command failed with exit code $exitCode.")
+                            if (details.isNotEmpty()) append('\n').append(details)
+                        }
+                    }
+                } catch (exception: Exception) {
+                    process?.destroy()
+                    Log.e("TerminalService", "Unable to run the Python package command", exception)
+                    message = exception.message ?: "Unable to run the Python package command."
+                }
+
+                mainHandler.post {
+                    packageCommandInProgress = false
+                    try {
+                        callback(success, message)
+                    } finally {
+                        stopSelf()
+                    }
+                }
+            }
+        } catch (exception: RejectedExecutionException) {
+            Log.e("TerminalService", "Unable to queue the Python package command", exception)
+            mainHandler.post {
+                packageCommandInProgress = false
+                try {
+                    callback(false, "Terminal service is shutting down. Try again.")
+                } finally {
+                    stopSelf()
+                }
+            }
+        }
+    }
+
     private fun getOrCreateSession(prefixDirectory: File): TerminalSession {
         terminalSession?.let { return it }
 
@@ -216,10 +331,28 @@ class TerminalService : Service() {
             "The extracted bootstrap does not contain an executable bash."
         }
 
+        val environment = terminalEnvironment(prefixDirectory)
+
+        return TerminalSession(
+            shell.absolutePath,
+            filesDir.absolutePath,
+            emptyArray(),
+            environment.toTypedArray(),
+            null,
+            terminalSessionClient,
+        ).also {
+            it.mSessionName = "OneIDE Terminal"
+            terminalSession = it
+        }
+    }
+
+    private fun terminalEnvironment(prefixDirectory: File): MutableList<String> {
+        val binDirectory = File(prefixDirectory, "bin")
         val libraryDirectory = File(prefixDirectory, "lib")
         val tlsDirectory = File(prefixDirectory, "etc/tls")
         val certFile = File(tlsDirectory, "cert.pem")
         val openSslConfig = File(tlsDirectory, "openssl.cnf")
+        val shell = File(binDirectory, "bash")
         val appDataDirectory = applicationInfo.dataDir
         val environment = mutableListOf(
             "HOME=${filesDir.absolutePath}",
@@ -244,22 +377,12 @@ class TerminalService : Service() {
             "TERM=xterm-256color",
             """PS1=\[\e[32m\]\w\[\e[0m\] \[\e[1m\]\$\[\e[0m\] """,
         )
+
         val termuxExec = File(libraryDirectory, "libtermux-exec.so")
         if (termuxExec.isFile) {
             environment += "LD_PRELOAD=${termuxExec.absolutePath}"
         }
-
-        return TerminalSession(
-            shell.absolutePath,
-            filesDir.absolutePath,
-            emptyArray(),
-            environment.toTypedArray(),
-            null,
-            terminalSessionClient,
-        ).also {
-            it.mSessionName = "OneIDE Terminal"
-            terminalSession = it
-        }
+        return environment
     }
 
     private fun stopSession() {

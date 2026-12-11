@@ -14,4 +14,7 @@
     <string name="plugins_no_results">No plugins match your search or filters.</string>
     <string name="plugins_install">Install</string>
     <string name="plugins_uninstall">Uninstall</string>
+    <string name="plugins_retry">Retry</string>
+    <string name="plugins_installing">Installing…</string>
+    <string name="plugins_uninstalling">Uninstalling…</string>
 </resources>
