@@ -8,6 +8,10 @@
     <string name="main_projects_empty">Your projects will appear here.</string>
     <string name="project_action_new">New project</string>
     <string name="project_action_open">Open project</string>
+    <string name="project_open_title">Open existing project</string>
+    <string name="project_open_loading">Loading projects…</string>
+    <string name="project_open_empty">No projects found. Create a project first.</string>
+    <string name="project_open_error">Could not read existing projects. Please try again.</string>
     <string name="project_action_clone">Clone project</string>
     <string name="project_actions_open">Show project actions</string>
     <string name="project_actions_close">Hide project actions</string>
@@ -29,7 +33,8 @@
     <string name="editor_start_coding">Start coding…</string>
     <string name="editor_open_drawer">Open project navigation</string>
     <string name="editor_run">Run project</string>
-    <string name="editor_run_unavailable">Project execution is not configured yet.</string>
+    <string name="editor_building_title">Building project</string>
+    <string name="editor_building_message">Preparing the console…</string>
     <string name="editor_files_unavailable">Could not read the project folder.</string>
     <string name="editor_open_project_files">Open project files</string>
     <string name="editor_save">Save file</string>
@@ -38,6 +43,8 @@
     <string name="editor_file_open_error">Could not open %1$s.</string>
     <string name="editor_file_save_success">Saved %1$s.</string>
     <string name="editor_file_save_error">Could not save %1$s.</string>
+    <string name="console_title">Console</string>
+    <string name="console_back">Back to editor</string>
     <string name="main_plugins_empty">Discover and manage plugins here.</string>
     <string name="main_learn_empty">Guides and tutorials are coming soon.</string>
     <string name="plugins_search_hint">Search plugins</string>

@@ -62,6 +62,9 @@ import com.termux.view.TerminalViewClient
 fun TerminalScreen(
     modifier: Modifier = Modifier,
     reserveNavigationBarSpace: Boolean = true,
+    reserveStatusBarSpace: Boolean = true,
+    initialCommand: String? = null,
+    readOnly: Boolean = false,
 ) {
     val context = LocalContext.current
     var terminalView by remember { mutableStateOf<TerminalView?>(null) }
@@ -70,6 +73,7 @@ fun TerminalScreen(
     var statusMessage by remember { mutableStateOf("") }
     var controlKeyPressed by remember { mutableStateOf(false) }
     var altKeyPressed by remember { mutableStateOf(false) }
+    var initialCommandSent by remember(initialCommand) { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val terminalBackground = MaterialTheme.colorScheme.background
     val bootstrapLoadingMessage = when {
@@ -79,7 +83,7 @@ fun TerminalScreen(
         else -> null
     }
 
-    val listener = remember {
+    val listener = remember(initialCommand) {
         object : TerminalService.Listener {
             override fun onBootstrapStatusChanged(message: String) {
                 statusMessage = message
@@ -149,19 +153,31 @@ fun TerminalScreen(
         }
     }
 
-    LaunchedEffect(terminalSession, terminalView) {
-        if (terminalSession != null && terminalView != null) {
+    LaunchedEffect(terminalSession, terminalView, readOnly) {
+        if (!readOnly && terminalSession != null && terminalView != null) {
             terminalView?.requestFocus()
             keyboardController?.show()
+        }
+    }
+
+    LaunchedEffect(service, terminalSession, terminalView, initialCommand) {
+        val terminalBinder = service ?: return@LaunchedEffect
+        if (terminalSession != null &&
+            terminalView != null &&
+            !initialCommandSent &&
+            !initialCommand.isNullOrBlank()
+        ) {
+            terminalBinder.sendInput("$initialCommand\n")
+            initialCommandSent = true
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .then(if (reserveStatusBarSpace) Modifier.statusBarsPadding() else Modifier)
             .then(if (reserveNavigationBarSpace) Modifier.navigationBarsPadding() else Modifier)
-            .imePadding()
+            .then(if (readOnly) Modifier else Modifier.imePadding())
             .background(terminalBackground)
     ) {
         if (statusMessage.startsWith("Bootstrap failed")) {
@@ -200,13 +216,14 @@ fun TerminalScreen(
                     .background(terminalBackground),
                 factory = { viewContext ->
                     TerminalView(viewContext, null).apply {
-                        isFocusable = true
-                        isFocusableInTouchMode = true
+                        isFocusable = !readOnly
+                        isFocusableInTouchMode = !readOnly
                         setBackgroundColor(terminalBackground.toArgb())
                         setTerminalViewClient(
                             createTerminalViewClient(
                                 viewContext,
                                 this,
+                                readOnly,
                                 { controlKeyPressed },
                                 { altKeyPressed },
                                 { controlKeyPressed = false },
@@ -229,19 +246,21 @@ fun TerminalScreen(
             )
         }
 
-        TerminalExtraKeys(
-            controlKeyPressed = controlKeyPressed,
-            altKeyPressed = altKeyPressed,
-            onKeyPressed = { key ->
-                if (key.isControlModifier) {
-                    controlKeyPressed = !controlKeyPressed
-                } else if (key.isAltModifier) {
-                    altKeyPressed = !altKeyPressed
-                } else {
-                    service?.sendInput(key.input)
-                }
-            },
-        )
+        if (!readOnly) {
+            TerminalExtraKeys(
+                controlKeyPressed = controlKeyPressed,
+                altKeyPressed = altKeyPressed,
+                onKeyPressed = { key ->
+                    if (key.isControlModifier) {
+                        controlKeyPressed = !controlKeyPressed
+                    } else if (key.isAltModifier) {
+                        altKeyPressed = !altKeyPressed
+                    } else {
+                        service?.sendInput(key.input)
+                    }
+                },
+            )
+        }
     }
 
     if (bootstrapLoadingMessage != null) {
@@ -387,6 +406,7 @@ private fun TerminalExtraKeys(
 private fun createTerminalViewClient(
     context: Context,
     view: TerminalView,
+    readOnly: Boolean,
     isControlKeyPressed: () -> Boolean,
     isAltKeyPressed: () -> Boolean,
     onControlKeyConsumed: () -> Unit,
@@ -396,6 +416,7 @@ private fun createTerminalViewClient(
         override fun onScale(scale: Float): Float = scale
 
         override fun onSingleTapUp(event: MotionEvent) {
+            if (readOnly) return
             val inputMethodManager =
                 context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             view.requestFocus()
@@ -414,9 +435,10 @@ private fun createTerminalViewClient(
 
         override fun copyModeChanged(copyMode: Boolean) = Unit
 
-        override fun onKeyDown(keyCode: Int, event: KeyEvent, session: TerminalSession): Boolean = false
+        override fun onKeyDown(keyCode: Int, event: KeyEvent, session: TerminalSession): Boolean =
+            readOnly
 
-        override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = false
+        override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = readOnly
 
         override fun onLongPress(event: MotionEvent): Boolean = false
 
@@ -429,6 +451,7 @@ private fun createTerminalViewClient(
         override fun readFnKey(): Boolean = false
 
         override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+            if (readOnly) return true
             if (ctrlDown) onControlKeyConsumed()
             if (isAltKeyPressed()) onAltKeyConsumed()
             return false

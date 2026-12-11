@@ -7,6 +7,7 @@ import androidx.navigation.navArgument
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.nidoham.oneide.fetures.console.screen.ConsoleScreen
 import com.nidoham.oneide.fetures.editor.screen.EditorScreen
 import com.nidoham.oneide.fetures.main.screen.MainScreen
 import com.nidoham.oneide.fetures.splash.screen.SplashScreen
@@ -51,6 +52,25 @@ fun AppNavHost(navController: NavHostController = rememberNavController()) {
                 projectPath = requireNotNull(backStackEntry.arguments?.getString("projectPath")),
                 language = requireNotNull(backStackEntry.arguments?.getString("language")),
                 onBack = { navController.popBackStack() },
+                onRun = { projectPath, language, fileName ->
+                    navController.navigate(
+                        Routes.Console.create(projectPath, language, fileName),
+                    )
+                },
+            )
+        }
+        composable(
+            route = Routes.Console.route,
+            arguments = listOf(
+                navArgument("projectPath") { type = NavType.StringType },
+                navArgument("language") { type = NavType.StringType },
+                navArgument("fileName") { type = NavType.StringType },
+            ),
+        ) { backStackEntry ->
+            ConsoleScreen(
+                projectPath = requireNotNull(backStackEntry.arguments?.getString("projectPath")),
+                language = requireNotNull(backStackEntry.arguments?.getString("language")),
+                fileName = requireNotNull(backStackEntry.arguments?.getString("fileName")),
             )
         }
     }

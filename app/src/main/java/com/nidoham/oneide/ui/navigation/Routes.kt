@@ -9,4 +9,8 @@ sealed class Routes(val route: String) {
         fun create(projectName: String, projectPath: String, language: String): String =
             "editor/${Uri.encode(projectName)}/${Uri.encode(projectPath)}/${Uri.encode(language)}"
     }
+    data object Console : Routes("console/{projectPath}/{language}/{fileName}") {
+        fun create(projectPath: String, language: String, fileName: String): String =
+            "console/${Uri.encode(projectPath)}/${Uri.encode(language)}/${Uri.encode(fileName)}"
+    }
 }

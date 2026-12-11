@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -26,6 +29,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +55,9 @@ import androidx.compose.ui.unit.dp
 import com.nidoham.oneide.R
 import android.content.Context
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private data class ProjectLanguage(
     val name: Int,
@@ -71,6 +79,10 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
     var actionsExpanded by rememberSaveable { mutableStateOf(false) }
     var languageDialogVisible by rememberSaveable { mutableStateOf(false) }
     var projectDetailsDialogVisible by rememberSaveable { mutableStateOf(false) }
+    var openProjectDialogVisible by rememberSaveable { mutableStateOf(false) }
+    var existingProjects by remember { mutableStateOf(emptyList<File>()) }
+    var loadingProjects by remember { mutableStateOf(false) }
+    var openProjectsError by remember { mutableStateOf<String?>(null) }
     var installedLanguages by remember { mutableStateOf(emptyList<ProjectLanguage>()) }
     var selectedLanguage by rememberSaveable { mutableStateOf<Int?>(null) }
     var projectName by rememberSaveable { mutableStateOf("") }
@@ -78,6 +90,8 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
     val context = LocalContext.current.applicationContext
     val projectsDirectory = remember(context) { File(context.filesDir, "projects") }
     val selectedLanguageName = selectedLanguage?.let { stringResource(it) }
+    val projectsReadError = stringResource(R.string.project_open_error)
+    val pythonLanguageName = stringResource(R.string.project_language_python)
     val normalizedProjectName = projectName.trim()
     val projectNameIsValid = normalizedProjectName.isNotEmpty() &&
         normalizedProjectName != "." &&
@@ -121,7 +135,11 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
                 ProjectAction(
                     label = stringResource(R.string.project_action_open),
                     icon = Icons.Filled.FolderOpen,
-                    onClick = { actionsExpanded = false },
+                    onClick = {
+                        actionsExpanded = false
+                        openProjectsError = null
+                        openProjectDialogVisible = true
+                    },
                 )
                 ProjectAction(
                     label = stringResource(R.string.project_action_clone),
@@ -147,6 +165,90 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
             }
             Spacer(Modifier.height(10.dp))
         }
+    }
+
+    LaunchedEffect(openProjectDialogVisible, projectsDirectory) {
+        if (openProjectDialogVisible) {
+            loadingProjects = true
+            openProjectsError = null
+            val projects = try {
+                withContext(Dispatchers.IO) {
+                    if (!projectsDirectory.exists()) {
+                        emptyList()
+                    } else {
+                        projectsDirectory.listFiles()
+                            ?.filter { it.isDirectory }
+                            ?.sortedBy { it.name.lowercase() }
+                            ?: throw IOException("Could not list project folders.")
+                    }
+                }
+            } catch (_: IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            }
+            if (projects == null) {
+                openProjectsError = projectsReadError
+            } else {
+                existingProjects = projects
+            }
+            loadingProjects = false
+        }
+    }
+
+    if (openProjectDialogVisible) {
+        AlertDialog(
+            onDismissRequest = { openProjectDialogVisible = false },
+            title = { Text(stringResource(R.string.project_open_title)) },
+            text = {
+                when {
+                    loadingProjects -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        Text(stringResource(R.string.project_open_loading))
+                    }
+                    openProjectsError != null -> Text(
+                        text = openProjectsError.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    existingProjects.isEmpty() -> Text(
+                        stringResource(R.string.project_open_empty),
+                    )
+                    else -> Column(
+                        modifier = Modifier
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        existingProjects.forEach { project ->
+                            TextButton(
+                                onClick = {
+                                    openProjectDialogVisible = false
+                                    onOpenEditor(
+                                        project.name,
+                                        project.absolutePath,
+                                        pythonLanguageName,
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = project.name,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { openProjectDialogVisible = false }) {
+                    Text(stringResource(R.string.project_dialog_cancel))
+                }
+            },
+        )
     }
 
     if (languageDialogVisible) {

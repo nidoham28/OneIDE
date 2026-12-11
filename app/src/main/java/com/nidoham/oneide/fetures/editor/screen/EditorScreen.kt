@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -64,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.nidoham.oneide.R
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,6 +76,7 @@ fun EditorScreen(
     projectPath: String,
     language: String,
     onBack: () -> Unit,
+    onRun: (String, String, String) -> Unit,
 ) {
     val initialFileName = remember(language) { defaultFileName(language) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -81,7 +85,6 @@ fun EditorScreen(
     val context = LocalContext.current
     val screenWidth = LocalConfiguration.current.screenWidthDp.dp
     val drawerMaxWidth = screenWidth * 0.7f
-    val runUnavailableMessage = stringResource(R.string.editor_run_unavailable)
     val filesUnavailableMessage = stringResource(R.string.editor_files_unavailable)
     val sourceBuffersSaver = remember {
         listSaver<Map<String, String>, String>(
@@ -107,6 +110,7 @@ fun EditorScreen(
         mutableStateOf(mapOf(initialFileName to ""))
     }
     var treeRefresh by remember(projectPath) { mutableStateOf(0) }
+    var building by remember { mutableStateOf(false) }
 
     fun showMessage(message: String) {
         coroutineScope.launch { snackbarHostState.showSnackbar(message) }
@@ -142,6 +146,29 @@ fun EditorScreen(
             file.writeText(sourceBuffers[activeFileName].orEmpty())
             treeRefresh += 1
             showMessage(context.getString(R.string.editor_file_save_success, activeFileName))
+        } catch (_: IOException) {
+            showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
+        } catch (_: SecurityException) {
+            showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
+        }
+    }
+
+    fun runActiveFile() {
+        try {
+            val root = File(projectPath).canonicalFile
+            val file = File(root, activeFileName).canonicalFile
+            if (!file.toPath().startsWith(root.toPath()) || file == root) {
+                showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
+                return
+            }
+            file.writeText(sourceBuffers[activeFileName].orEmpty())
+            treeRefresh += 1
+            val fileToRun = activeFileName
+            building = true
+            coroutineScope.launch {
+                delay(700)
+                onRun(projectPath, language, fileToRun)
+            }
         } catch (_: IOException) {
             showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
         } catch (_: SecurityException) {
@@ -207,7 +234,7 @@ fun EditorScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { showMessage(runUnavailableMessage) }) {
+                        IconButton(onClick = ::runActiveFile) {
                             Icon(
                                 Icons.Filled.PlayArrow,
                                 contentDescription = stringResource(R.string.editor_run),
@@ -286,6 +313,23 @@ fun EditorScreen(
             }
 
         }
+    }
+
+    if (building) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.editor_building_title)) },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    Text(stringResource(R.string.editor_building_message))
+                }
+            },
+            confirmButton = {},
+        )
     }
 }
 
