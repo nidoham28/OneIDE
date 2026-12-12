@@ -1,5 +1,6 @@
 package com.nidoham.oneide.fetures.editor.screen
 
+import android.graphics.Typeface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowRight
 import androidx.compose.material.icons.filled.Description
@@ -50,20 +50,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.nidoham.oneide.R
+import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.widget.CodeEditor
+import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.delay
@@ -291,24 +294,21 @@ fun EditorScreen(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     val source = sourceBuffers[activeFileName].orEmpty()
+                    SoraEditor(
+                        value = source,
+                        onValueChange = { sourceBuffers = sourceBuffers + (activeFileName to it) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                     if (source.isEmpty()) {
                         Text(
                             text = stringResource(R.string.editor_start_coding),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 48.dp, top = 8.dp),
                         )
                     }
-                    BasicTextField(
-                        value = source,
-                        onValueChange = { sourceBuffers = sourceBuffers + (activeFileName to it) },
-                        modifier = Modifier.fillMaxSize(),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 22.sp,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    )
                 }
             }
 
@@ -331,6 +331,69 @@ fun EditorScreen(
             confirmButton = {},
         )
     }
+}
+
+@Composable
+private fun SoraEditor(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestOnValueChange = rememberUpdatedState(onValueChange)
+    val applyingValue = remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val editorColorScheme = remember(
+        colors.background,
+        colors.onSurface,
+        colors.onSurfaceVariant,
+        colors.primary,
+        colors.surfaceVariant,
+    ) {
+        EditorColorScheme().apply {
+            setColor(EditorColorScheme.WHOLE_BACKGROUND, colors.background.toArgb())
+            setColor(EditorColorScheme.TEXT_NORMAL, colors.onSurface.toArgb())
+            setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, colors.background.toArgb())
+            setColor(EditorColorScheme.LINE_NUMBER, colors.onSurfaceVariant.toArgb())
+            setColor(EditorColorScheme.LINE_NUMBER_CURRENT, colors.primary.toArgb())
+            setColor(EditorColorScheme.CURRENT_LINE, colors.surfaceVariant.toArgb())
+            setColor(
+                EditorColorScheme.SELECTED_TEXT_BACKGROUND,
+                colors.primary.copy(alpha = 0.35f).toArgb(),
+            )
+        }
+    }
+
+    AndroidView(
+        factory = { context ->
+            CodeEditor(context).apply {
+                typefaceText = Typeface.MONOSPACE
+                setTextSize(14f)
+                setLineNumberEnabled(true)
+                setWordwrap(true)
+                colorScheme = editorColorScheme
+                subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
+                    if (!applyingValue.value) {
+                        latestOnValueChange.value(text.toString())
+                    }
+                }
+            }
+        },
+        modifier = modifier,
+        update = { editor ->
+            if (editor.text.toString() != value) {
+                applyingValue.value = true
+                try {
+                    editor.setText(value)
+                } finally {
+                    applyingValue.value = false
+                }
+            }
+            if (editor.colorScheme !== editorColorScheme) {
+                editor.colorScheme = editorColorScheme
+            }
+        },
+        onRelease = { editor -> editor.release() },
+    )
 }
 
 @Composable
