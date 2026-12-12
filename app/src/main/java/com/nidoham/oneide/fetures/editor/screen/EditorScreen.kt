@@ -1,6 +1,9 @@
 package com.nidoham.oneide.fetures.editor.screen
 
 import android.graphics.Typeface
+import android.util.TypedValue
+import android.view.ViewGroup
+import android.widget.HorizontalScrollView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,8 +11,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,11 +73,36 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.nidoham.oneide.R
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.widget.CodeEditor
+import io.github.rosemoe.sora.widget.SymbolInputView
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private val editorQuickSymbols = listOf(
+    "Tab" to "\t",
+    "{" to "{",
+    "}" to "}",
+    "(" to "(",
+    ")" to ")",
+    "[" to "[",
+    "]" to "]",
+    "<" to "<",
+    ">" to ">",
+    ";" to ";",
+    "=" to "=",
+    "\"" to "\"",
+    "'" to "'",
+    "`" to "`",
+    "." to ".",
+    "," to ",",
+    ":" to ":",
+    "+" to "+",
+    "-" to "-",
+    "/" to "/",
+    "\\" to "\\",
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,11 +115,14 @@ fun EditorScreen(
 ) {
     val initialFileName = remember(language) { defaultFileName(language) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val soraEditorReference = remember { SoraEditorReference() }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val screenWidth = LocalConfiguration.current.screenWidthDp.dp
     val drawerMaxWidth = screenWidth * 0.7f
+    val imeVisible = WindowInsets.isImeVisible
+    val activeEditor = soraEditorReference.editor
     val filesUnavailableMessage = stringResource(R.string.editor_files_unavailable)
     val sourceBuffersSaver = remember {
         listSaver<Map<String, String>, String>(
@@ -267,11 +302,11 @@ fun EditorScreen(
                 )
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
-        ) { contentPadding ->
+        ) { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(contentPadding),
+
             ) {
                 PrimaryScrollableTabRow(
                     selectedTabIndex = openFiles.indexOf(activeFileName).coerceAtLeast(0),
@@ -289,7 +324,8 @@ fun EditorScreen(
 
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .weight(1f)
+                        .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.background)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
@@ -297,6 +333,7 @@ fun EditorScreen(
                     SoraEditor(
                         value = source,
                         onValueChange = { sourceBuffers = sourceBuffers + (activeFileName to it) },
+                        editorReference = soraEditorReference,
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (source.isEmpty()) {
@@ -309,6 +346,9 @@ fun EditorScreen(
                                 .padding(start = 48.dp, top = 8.dp),
                         )
                     }
+                }
+                if (imeVisible) {
+                    activeEditor?.let { editor -> SoraSymbolInputBar(editor) }
                 }
             }
 
@@ -337,6 +377,7 @@ fun EditorScreen(
 private fun SoraEditor(
     value: String,
     onValueChange: (String) -> Unit,
+    editorReference: SoraEditorReference,
     modifier: Modifier = Modifier,
 ) {
     val latestOnValueChange = rememberUpdatedState(onValueChange)
@@ -376,6 +417,8 @@ private fun SoraEditor(
                         latestOnValueChange.value(text.toString())
                     }
                 }
+            }.also { editor ->
+                editorReference.editor = editor
             }
         },
         modifier = modifier,
@@ -392,8 +435,68 @@ private fun SoraEditor(
                 editor.colorScheme = editorColorScheme
             }
         },
-        onRelease = { editor -> editor.release() },
+        onRelease = { editor ->
+            if (editorReference.editor === editor) {
+                editorReference.editor = null
+            }
+            editor.release()
+        },
     )
+}
+
+@Composable
+private fun SoraSymbolInputBar(editor: CodeEditor) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    AndroidView(
+        factory = {
+            val symbolInputView = SymbolInputView(context).apply {
+                bindEditor(editor)
+                setBackgroundColor(colors.surfaceVariant.toArgb())
+                setTextColor(colors.onSurface.toArgb())
+                addSymbols(
+                    editorQuickSymbols.map { it.first }.toTypedArray(),
+                    editorQuickSymbols.map { it.second }.toTypedArray(),
+                )
+                forEachButton { button ->
+                    button.contentDescription =
+                        context.getString(R.string.editor_insert_symbol, button.text)
+                    button.isAllCaps = false
+                    button.minimumWidth = 0
+                    val horizontalPadding = TypedValue.applyDimension(
+                        TypedValue.COMPLEX_UNIT_DIP,
+                        10f,
+                        context.resources.displayMetrics,
+                    ).toInt()
+                    button.setPadding(horizontalPadding, 0, horizontalPadding, 0)
+                    button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                }
+            }
+            HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(
+                    symbolInputView,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp),
+        update = { scrollView ->
+            val symbolInputView = scrollView.getChildAt(0) as SymbolInputView
+            symbolInputView.bindEditor(editor)
+            symbolInputView.setBackgroundColor(colors.surfaceVariant.toArgb())
+            symbolInputView.setTextColor(colors.onSurface.toArgb())
+        },
+    )
+}
+
+private class SoraEditorReference {
+    var editor by mutableStateOf<CodeEditor?>(null)
 }
 
 @Composable
