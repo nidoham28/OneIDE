@@ -1,11 +1,13 @@
 package com.nidoham.oneide.fetures.editor.screen
 
+import android.content.Context
 import android.graphics.Typeface
 import android.util.TypedValue
+import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,12 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowRight
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Menu
@@ -57,6 +55,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,15 +65,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.nidoham.oneide.R
+import com.unnamed.b.atv.model.TreeNode
+import com.unnamed.b.atv.view.AndroidTreeView
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.SymbolInputView
@@ -222,10 +228,7 @@ fun EditorScreen(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(modifier = Modifier.widthIn(max = drawerMaxWidth)) {
-                Column(
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier.padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -238,16 +241,35 @@ fun EditorScreen(
                         )
                     }
                     HorizontalDivider()
-                    ProjectFileTreeEntry(
-                        file = File(projectPath),
-                        projectRoot = File(projectPath),
-                        displayName = projectName,
-                        depth = 0,
-                        activeFileName = activeFileName,
-                        treeRefresh = treeRefresh,
-                        onFileClick = ::openProjectFile,
-                        onReadFailure = { showMessage(filesUnavailableMessage) },
-                    )
+                    val treeColors = MaterialTheme.colorScheme
+                    key(
+                        activeFileName,
+                        treeRefresh,
+                        treeColors.primary,
+                        treeColors.onSurface,
+                        treeColors.onSurfaceVariant,
+                    ) {
+                        AndroidView(
+                            factory = { treeContext ->
+                                createProjectTreeView(
+                                    context = treeContext,
+                                    projectRoot = File(projectPath),
+                                    projectName = projectName,
+                                    activeFileName = activeFileName,
+                                    primaryColor = treeColors.primary.toArgb(),
+                                    textColor = treeColors.onSurface.toArgb(),
+                                    mutedColor = treeColors.onSurfaceVariant.toArgb(),
+                                    noFilesMessage = context.getString(R.string.editor_no_files),
+                                    filesUnavailableMessage = filesUnavailableMessage,
+                                    onFileClick = ::openProjectFile,
+                                    onReadFailure = { showMessage(filesUnavailableMessage) },
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                    }
                 }
             }
         },
@@ -501,122 +523,254 @@ private class SoraEditorReference {
     var editor by mutableStateOf<CodeEditor?>(null)
 }
 
-@Composable
-private fun ProjectFileTreeEntry(
-    file: File,
-    projectRoot: File,
-    displayName: String = file.name,
-    depth: Int,
-    activeFileName: String,
-    treeRefresh: Int,
-    onFileClick: (String) -> Unit,
-    onReadFailure: () -> Unit,
-) {
-    val isDirectory = file.isDirectory
-    val relativePath = if (file.absolutePath == projectRoot.absolutePath) {
-        ""
-    } else {
-        file.relativeTo(projectRoot).path
-    }
-    var expanded by rememberSaveable(file.absolutePath) {
-        mutableStateOf(depth == 0 && isDirectory)
-    }
-    var children by remember(file.absolutePath) { mutableStateOf(emptyList<File>()) }
+private data class ProjectTreeItem(
+    val file: File?,
+    val relativePath: String,
+    val displayName: String,
+    val isDirectory: Boolean,
+    val isPlaceholder: Boolean = false,
+    var childrenLoaded: Boolean = false,
+)
 
-    LaunchedEffect(file.absolutePath, expanded, treeRefresh) {
-        if (isDirectory && expanded) {
-            val entries = try {
-                file.listFiles()?.sortedWith(
-                    compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() },
-                )
-            } catch (_: SecurityException) {
-                null
-            }
-            if (entries == null) {
-                onReadFailure()
-            } else {
-                children = entries
-            }
-        }
-    }
+private class ProjectTreeNodeViewHolder(
+    private val nodeContext: Context,
+    private val activeFileName: String,
+    private val primaryColor: Int,
+    private val textColor: Int,
+    private val mutedColor: Int,
+) : TreeNode.BaseNodeViewHolder<ProjectTreeItem>(nodeContext) {
+    private var isDirectory = false
+    private var directoryExpanded = mutableStateOf(false)
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-                if (isDirectory) {
-                    expanded = !expanded
-                } else {
-                    onFileClick(relativePath)
+    override fun createNodeView(node: TreeNode, value: ProjectTreeItem): View {
+        isDirectory = value.isDirectory
+
+        directoryExpanded.value = node.isExpanded
+        return ComposeView(nodeContext).apply {
+            setContent {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = (8 + (node.level - 1).coerceAtLeast(0) * 16).dp,
+                            end = 12.dp,
+                            top = 6.dp,
+                            bottom = 6.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.size(width = 24.dp, height = 28.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (value.isDirectory) {
+                            Text(
+                                text = "›",
+                                color = Color(mutedColor),
+                                fontSize = 18.sp,
+                                modifier = Modifier.rotate(
+                                    if (directoryExpanded.value) 90f else 0f,
+                                ),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier.size(width = 28.dp, height = 28.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            value.isPlaceholder -> Unit
+                            value.isDirectory -> Icon(
+                                imageVector = if (directoryExpanded.value) {
+                                    Icons.Filled.FolderOpen
+                                } else {
+                                    Icons.Filled.Folder
+                                },
+                                contentDescription = null,
+                                tint = Color(primaryColor),
+                                modifier = Modifier.size(20.dp),
+                            )
+                            value.file?.extension.equals("py", ignoreCase = true) -> Image(
+                                painter = painterResource(R.drawable.lang_python),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            else -> Icon(
+                                imageVector = Icons.Filled.Description,
+                                contentDescription = null,
+                                tint = Color(
+                                    if (value.relativePath == activeFileName) {
+                                        primaryColor
+                                    } else {
+                                        mutedColor
+                                    },
+                                ),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = value.displayName,
+                        color = Color(
+                            when {
+                                value.isPlaceholder -> mutedColor
+                                !value.isDirectory && value.relativePath == activeFileName ->
+                                    primaryColor
+                                else -> textColor
+                            },
+                        ),
+                        fontSize = if (value.isPlaceholder) 12.sp else 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
-            .padding(start = (8 + depth * 16).dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (isDirectory) {
-            Icon(
-                imageVector = if (expanded) {
-                    Icons.Filled.ExpandMore
-                } else {
-                    Icons.AutoMirrored.Filled.ArrowRight
-                },
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                imageVector = if (expanded) Icons.Filled.FolderOpen else Icons.Filled.Folder,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-            )
-        } else {
-            Spacer(Modifier.width(22.dp))
-            Icon(
-                imageVector = Icons.Filled.Description,
-                contentDescription = null,
-                tint = if (relativePath == activeFileName) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.size(20.dp),
-            )
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = displayName,
-            color = if (!isDirectory && relativePath == activeFileName) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-        )
     }
 
-    if (isDirectory && expanded) {
-        if (children.isEmpty()) {
-            Text(
-                text = stringResource(R.string.editor_no_files),
-                modifier = Modifier.padding(start = (32 + depth * 16).dp, top = 4.dp, bottom = 8.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        } else {
-            children.forEach { child ->
-                ProjectFileTreeEntry(
-                    file = child,
-                    projectRoot = projectRoot,
-                    depth = depth + 1,
-                    activeFileName = activeFileName,
-                    treeRefresh = treeRefresh,
-                    onFileClick = onFileClick,
-                    onReadFailure = onReadFailure,
-                )
+    override fun toggle(active: Boolean) {
+        if (isDirectory) {
+            directoryExpanded.value = active
+        }
+    }
+}
+
+private fun createProjectTreeView(
+    context: Context,
+    projectRoot: File,
+    projectName: String,
+    activeFileName: String,
+    primaryColor: Int,
+    textColor: Int,
+    mutedColor: Int,
+    noFilesMessage: String,
+    filesUnavailableMessage: String,
+    onFileClick: (String) -> Unit,
+    onReadFailure: () -> Unit,
+): View {
+    fun createNode(item: ProjectTreeItem) = TreeNode(item).setViewHolder(
+        ProjectTreeNodeViewHolder(
+            context,
+            activeFileName,
+            primaryColor,
+            textColor,
+            mutedColor,
+        ),
+    )
+
+    val root = TreeNode.root()
+    val projectItem = ProjectTreeItem(
+        file = projectRoot,
+        relativePath = "",
+        displayName = projectName,
+        isDirectory = true,
+    )
+    val projectNode = createNode(projectItem).setExpanded(true)
+    root.addChild(projectNode)
+
+    val tree = AndroidTreeView(context, root).apply {
+        setUseAutoToggle(false)
+        setDefaultNodeClickListener { node, value ->
+            val item = value as? ProjectTreeItem
+            if (item != null && !item.isPlaceholder) {
+                if (item.isDirectory) {
+                    if (node.isExpanded) {
+                        collapseNode(node)
+                    } else {
+                        addProjectTreeChildren(
+                            parentNode = node,
+                            projectRoot = projectRoot,
+                            tree = this,
+                            noFilesMessage = noFilesMessage,
+                            filesUnavailableMessage = filesUnavailableMessage,
+                            onReadFailure = onReadFailure,
+                            createNode = ::createNode,
+                        )
+                        expandNode(node)
+                    }
+                } else {
+                    onFileClick(item.relativePath)
+                }
             }
+        }
+    }
+    addProjectTreeChildren(
+        parentNode = projectNode,
+        projectRoot = projectRoot,
+        tree = null,
+        noFilesMessage = noFilesMessage,
+        filesUnavailableMessage = filesUnavailableMessage,
+        onReadFailure = onReadFailure,
+        createNode = ::createNode,
+    )
+    return tree.view
+}
+
+private fun addProjectTreeChildren(
+    parentNode: TreeNode,
+    projectRoot: File,
+    tree: AndroidTreeView?,
+    noFilesMessage: String,
+    filesUnavailableMessage: String,
+    onReadFailure: () -> Unit,
+    createNode: (ProjectTreeItem) -> TreeNode,
+) {
+    val parentItem = parentNode.value as? ProjectTreeItem ?: return
+    if (!parentItem.isDirectory || parentItem.childrenLoaded) return
+    parentItem.childrenLoaded = true
+
+    val children = try {
+        parentItem.file?.listFiles()?.sortedWith(
+            compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() },
+        )
+    } catch (_: SecurityException) {
+        null
+    }
+    val childNodes = when {
+        children == null -> {
+            onReadFailure()
+            listOf(
+                createNode(
+                    ProjectTreeItem(
+                        file = null,
+                        relativePath = "",
+                        displayName = filesUnavailableMessage,
+                        isDirectory = false,
+                        isPlaceholder = true,
+                    ),
+                ),
+            )
+        }
+        children.isEmpty() -> listOf(
+            createNode(
+                ProjectTreeItem(
+                    file = null,
+                    relativePath = "",
+                    displayName = noFilesMessage,
+                    isDirectory = false,
+                    isPlaceholder = true,
+                ),
+            ),
+        )
+        else -> children.map { file ->
+            val relativePath = file.relativeTo(projectRoot).path
+            createNode(
+                ProjectTreeItem(
+                    file = file,
+                    relativePath = relativePath,
+                    displayName = file.name,
+                    isDirectory = file.isDirectory,
+                ),
+            )
+        }
+    }
+
+    childNodes.forEach { child ->
+        if (tree == null) {
+            parentNode.addChild(child)
+        } else {
+            tree.addNode(parentNode, child)
         }
     }
 }

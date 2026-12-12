@@ -42,6 +42,9 @@ android {
 
 dependencies {
     implementation(project(":terminal"))
+    implementation(libs.android.treeview) {
+        exclude(group = "com.android.support")
+    }
     implementation(platform(libs.editor.bom))
     implementation(libs.editor)
     implementation(libs.rosemoe.language.textmate)
