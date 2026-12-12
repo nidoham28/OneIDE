@@ -9,9 +9,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -67,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -302,11 +306,19 @@ fun EditorScreen(
                 )
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
-        ) { _ ->
+        ) { contentPadding ->
+            val layoutDirection = LocalLayoutDirection.current
+            val editorContentPadding = PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection),
+                top = contentPadding.calculateTopPadding(),
+                end = contentPadding.calculateEndPadding(layoutDirection),
+                bottom = if (imeVisible) 0.dp else contentPadding.calculateBottomPadding(),
+            )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-
+                    .padding(editorContentPadding)
+                    .imePadding(),
             ) {
                 PrimaryScrollableTabRow(
                     selectedTabIndex = openFiles.indexOf(activeFileName).coerceAtLeast(0),
@@ -336,16 +348,6 @@ fun EditorScreen(
                         editorReference = soraEditorReference,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    if (source.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.editor_start_coding),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(start = 48.dp, top = 8.dp),
-                        )
-                    }
                 }
                 if (imeVisible) {
                     activeEditor?.let { editor -> SoraSymbolInputBar(editor) }
@@ -465,7 +467,7 @@ private fun SoraSymbolInputBar(editor: CodeEditor) {
                     button.minimumWidth = 0
                     val horizontalPadding = TypedValue.applyDimension(
                         TypedValue.COMPLEX_UNIT_DIP,
-                        10f,
+                        2f,
                         context.resources.displayMetrics,
                     ).toInt()
                     button.setPadding(horizontalPadding, 0, horizontalPadding, 0)

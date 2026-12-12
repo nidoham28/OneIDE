@@ -30,7 +30,6 @@
     <string name="project_create_error">Could not create the project folder. Check the name and try again.</string>
     <string name="project_exists_error">A project with this name already exists.</string>
     <string name="editor_project_location">Location: %1$s</string>
-    <string name="editor_start_coding">Start coding…</string>
     <string name="editor_insert_symbol">Insert %1$s</string>
     <string name="editor_open_drawer">Open project navigation</string>
     <string name="editor_run">Run project</string>
