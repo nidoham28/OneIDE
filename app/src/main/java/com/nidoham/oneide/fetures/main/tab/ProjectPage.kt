@@ -19,12 +19,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -36,6 +37,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -54,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -62,7 +66,9 @@ import androidx.compose.ui.unit.dp
 import com.nidoham.oneide.R
 import android.content.Context
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -102,6 +108,9 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
     var projectDetailsDialogVisible by rememberSaveable { mutableStateOf(false) }
     var projectToRename by remember { mutableStateOf<RecentProject?>(null) }
     var projectToDelete by remember { mutableStateOf<RecentProject?>(null) }
+    var projectToImport by remember { mutableStateOf<Uri?>(null) }
+    var projectImportError by remember { mutableStateOf<String?>(null) }
+    var importingProject by remember { mutableStateOf(false) }
     var renameProjectName by rememberSaveable { mutableStateOf("") }
     var projectOperationError by remember { mutableStateOf<String?>(null) }
     var projectOperationInProgress by remember { mutableStateOf(false) }
@@ -141,6 +150,11 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
         }
         onOpenEditor(project.name, project.path, project.language)
     }
+
+    val projectFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { uri -> projectToImport = uri },
+    )
 
     val projectNameIsValid = normalizedProjectName.isNotEmpty() &&
         normalizedProjectName != "." &&
@@ -261,9 +275,13 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
                     },
                 )
                 ProjectAction(
-                    label = stringResource(R.string.project_action_clone),
-                    icon = Icons.Filled.ContentCopy,
-                    onClick = { actionsExpanded = false },
+                    label = stringResource(R.string.project_action_open),
+                    icon = Icons.Filled.FolderOpen,
+                    onClick = {
+                        actionsExpanded = false
+                        projectImportError = null
+                        projectFolderPicker.launch(null)
+                    },
                 )
             }
 
@@ -294,7 +312,7 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
                     emptyList()
                 } else {
                     projectsDirectory.listFiles()
-                        ?.filter { it.isDirectory }
+                        ?.filter { it.isDirectory && !it.name.startsWith(".import-") }
                         ?.sortedBy { it.name.lowercase() }
                         ?.map { project ->
                             RecentProject(
@@ -318,6 +336,90 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
             recentProjectsError = true
         }
         loadingRecentProjects = false
+    }
+
+    if (importingProject) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.project_import_title)) },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    Text(stringResource(R.string.project_import_progress))
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    projectToImport?.let { selectedUri ->
+        AlertDialog(
+            onDismissRequest = { projectToImport = null },
+            title = { Text(stringResource(R.string.project_import_confirm_title)) },
+            text = { Text(stringResource(R.string.project_import_copy_note)) },
+            confirmButton = {
+                TextButton(
+                    enabled = !importingProject,
+                    onClick = {
+                        projectToImport = null
+                        projectImportError = null
+                        scope.launch {
+                            importingProject = true
+                            try {
+                                val importedProject = withContext(Dispatchers.IO) {
+                                    importProjectFromStorage(
+                                        context,
+                                        selectedUri,
+                                        projectsDirectory,
+                                    )
+                                }
+                                existingProjects = (existingProjects.filterNot {
+                                    it.path == importedProject.path
+                                } + importedProject).sortedBy { it.name.lowercase() }
+                                openProject(importedProject)
+                            } catch (_: ProjectAlreadyExistsException) {
+                                projectImportError =
+                                    context.getString(R.string.project_import_exists_error)
+                            } catch (_: IOException) {
+                                projectImportError =
+                                    context.getString(R.string.project_import_error)
+                            } catch (_: SecurityException) {
+                                projectImportError =
+                                    context.getString(R.string.project_import_error)
+                            } catch (_: IllegalArgumentException) {
+                                projectImportError =
+                                    context.getString(R.string.project_import_error)
+                            } finally {
+                                importingProject = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.project_action_open))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { projectToImport = null }) {
+                    Text(stringResource(R.string.project_dialog_cancel))
+                }
+            },
+        )
+    }
+
+    projectImportError?.let { error ->
+        AlertDialog(
+            onDismissRequest = { projectImportError = null },
+            title = { Text(stringResource(R.string.project_import_title)) },
+            text = { Text(error) },
+            confirmButton = {
+                TextButton(onClick = { projectImportError = null }) {
+                    Text(stringResource(R.string.project_dialog_cancel))
+                }
+            },
+        )
     }
 
     projectToRename?.let { project ->
@@ -680,6 +782,149 @@ private fun deleteProjectDirectory(project: RecentProject): Boolean {
     return !directory.exists() || directory.deleteRecursively()
 }
 
+private data class StorageDocument(
+    val name: String,
+    val mimeType: String?,
+)
+
+private fun importProjectFromStorage(
+    context: Context,
+    treeUri: Uri,
+    projectsDirectory: File,
+): RecentProject {
+    val rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri)
+    val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocumentId)
+    val root = readStorageDocument(context, rootUri)
+    if (root.mimeType != DocumentsContract.Document.MIME_TYPE_DIR) {
+        throw IOException("Selected storage item is not a folder.")
+    }
+
+    val projectName = validateStorageName(root.name)
+    if (!projectsDirectory.exists() && !projectsDirectory.mkdirs()) {
+        throw IOException("Could not create the projects folder.")
+    }
+    val destination = File(projectsDirectory, projectName)
+    if (destination.exists()) throw ProjectAlreadyExistsException()
+
+    var stagingDirectory: File
+    do {
+        stagingDirectory = File(projectsDirectory, ".import-${UUID.randomUUID()}")
+    } while (stagingDirectory.exists())
+    if (!stagingDirectory.mkdir()) throw IOException("Could not prepare project import.")
+
+    try {
+        copyStorageDirectory(
+            context = context,
+            treeUri = treeUri,
+            documentId = rootDocumentId,
+            destination = stagingDirectory,
+            visitedDocumentIds = mutableSetOf(),
+        )
+        val language = inferProjectLanguage(stagingDirectory)
+        if (destination.exists()) throw ProjectAlreadyExistsException()
+        if (!stagingDirectory.renameTo(destination)) {
+            throw IOException("Could not finish importing the project.")
+        }
+        return RecentProject(projectName, destination.absolutePath, language)
+    } catch (exception: ProjectAlreadyExistsException) {
+        stagingDirectory.deleteRecursively()
+        throw exception
+    } catch (exception: IOException) {
+        stagingDirectory.deleteRecursively()
+        throw exception
+    } catch (exception: SecurityException) {
+        stagingDirectory.deleteRecursively()
+        throw exception
+    } catch (exception: IllegalArgumentException) {
+        stagingDirectory.deleteRecursively()
+        throw IOException("Could not read the selected project.", exception)
+    }
+}
+
+private fun copyStorageDirectory(
+    context: Context,
+    treeUri: Uri,
+    documentId: String,
+    destination: File,
+    visitedDocumentIds: MutableSet<String>,
+) {
+    if (!visitedDocumentIds.add(documentId)) {
+        throw IOException("The selected folder contains a document cycle.")
+    }
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
+    val cursor = context.contentResolver.query(
+        childrenUri,
+        arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+        null,
+        null,
+        null,
+    ) ?: throw IOException("Could not read the selected folder.")
+
+    cursor.use { children ->
+        while (children.moveToNext()) {
+            val childId = children.getString(0)
+                ?: throw IOException("A selected document has no identifier.")
+            val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+            val child = readStorageDocument(context, childUri)
+            val childName = validateStorageName(child.name)
+            val target = File(destination, childName)
+            if (target.exists()) throw IOException("The selected folder has duplicate names.")
+
+            if (child.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                if (!target.mkdir()) throw IOException("Could not create a project subfolder.")
+                copyStorageDirectory(
+                    context,
+                    treeUri,
+                    childId,
+                    target,
+                    visitedDocumentIds,
+                )
+            } else {
+                val input = context.contentResolver.openInputStream(childUri)
+                    ?: throw IOException("Could not read a project file.")
+                input.use { source ->
+                    FileOutputStream(target).use { output -> source.copyTo(output) }
+                }
+            }
+        }
+    }
+}
+
+private fun readStorageDocument(context: Context, documentUri: Uri): StorageDocument {
+    val cursor = context.contentResolver.query(
+        documentUri,
+        arrayOf(
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        ),
+        null,
+        null,
+        null,
+    ) ?: throw IOException("Could not read the selected project.")
+
+    return cursor.use { document ->
+        if (!document.moveToFirst()) throw IOException("The selected project is unavailable.")
+        StorageDocument(
+            name = document.getString(0)
+                ?: throw IOException("The selected project has no name."),
+            mimeType = document.getString(1),
+        )
+    }
+}
+
+private fun validateStorageName(name: String): String {
+    if (
+        name.isBlank() ||
+        name == "." ||
+        name == ".." ||
+        '/' in name ||
+        '\\' in name
+    ) {
+        throw IOException("The selected project contains an invalid name.")
+    }
+    return name
+}
+
 private fun inferProjectLanguage(projectDirectory: File): String {
     val sourceFiles = projectDirectory.walkTopDown()
         .maxDepth(3)
@@ -753,6 +998,7 @@ private fun ProjectListItem(
                         onRename()
                     },
                 )
+                HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.project_delete_action)) },
                     leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },

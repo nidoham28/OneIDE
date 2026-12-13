@@ -11,7 +11,13 @@
     <string name="project_recent_error">Could not load recent projects.</string>
     <string name="project_all_title">All projects</string>
     <string name="project_action_new">New project</string>
-    <string name="project_action_clone">Clone project</string>
+    <string name="project_action_open">Open project</string>
+    <string name="project_import_confirm_title">Open project from storage?</string>
+    <string name="project_import_copy_note">OneIDE copies the selected folder into its project storage. Edits are saved to this copy, not the original folder.</string>
+    <string name="project_import_title">Opening project</string>
+    <string name="project_import_progress">Copying project into OneIDE storage…</string>
+    <string name="project_import_error">Could not import the selected project.</string>
+    <string name="project_import_exists_error">A project with this name already exists. Rename or remove it before importing.</string>
     <string name="project_actions_open">Show project actions</string>
     <string name="project_actions_close">Hide project actions</string>
     <string name="project_rename_action">Rename</string>
