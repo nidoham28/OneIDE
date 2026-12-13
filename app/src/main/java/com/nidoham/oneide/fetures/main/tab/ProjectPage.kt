@@ -1,35 +1,41 @@
 package com.nidoham.oneide.fetures.main.tab
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,7 +63,11 @@ import com.nidoham.oneide.R
 import android.content.Context
 import java.io.File
 import java.io.IOException
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class ProjectLanguage(
@@ -73,16 +84,31 @@ private val pythonLanguage = ProjectLanguage(
     logo = R.drawable.lang_python,
 )
 
+private data class RecentProject(
+    val name: String,
+    val path: String,
+    val language: String,
+)
+
+private const val RECENT_PROJECTS_PREFERENCES = "recent_projects"
+private const val RECENT_PROJECTS_KEY = "projects"
+private const val MAX_RECENT_PROJECTS = 10
+
 
 @Composable
 fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
     var actionsExpanded by rememberSaveable { mutableStateOf(false) }
     var languageDialogVisible by rememberSaveable { mutableStateOf(false) }
     var projectDetailsDialogVisible by rememberSaveable { mutableStateOf(false) }
-    var openProjectDialogVisible by rememberSaveable { mutableStateOf(false) }
-    var existingProjects by remember { mutableStateOf(emptyList<File>()) }
-    var loadingProjects by remember { mutableStateOf(false) }
-    var openProjectsError by remember { mutableStateOf<String?>(null) }
+    var projectToRename by remember { mutableStateOf<RecentProject?>(null) }
+    var projectToDelete by remember { mutableStateOf<RecentProject?>(null) }
+    var renameProjectName by rememberSaveable { mutableStateOf("") }
+    var projectOperationError by remember { mutableStateOf<String?>(null) }
+    var projectOperationInProgress by remember { mutableStateOf(false) }
+    var recentProjects by remember { mutableStateOf(emptyList<RecentProject>()) }
+    var existingProjects by remember { mutableStateOf(emptyList<RecentProject>()) }
+    var loadingRecentProjects by remember { mutableStateOf(true) }
+    var recentProjectsError by remember { mutableStateOf(false) }
     var installedLanguages by remember { mutableStateOf(emptyList<ProjectLanguage>()) }
     var selectedLanguage by rememberSaveable { mutableStateOf<Int?>(null) }
     var projectName by rememberSaveable { mutableStateOf("") }
@@ -90,9 +116,32 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
     val context = LocalContext.current.applicationContext
     val projectsDirectory = remember(context) { File(context.filesDir, "projects") }
     val selectedLanguageName = selectedLanguage?.let { stringResource(it) }
-    val projectsReadError = stringResource(R.string.project_open_error)
-    val pythonLanguageName = stringResource(R.string.project_language_python)
     val normalizedProjectName = projectName.trim()
+    val normalizedRenameName = renameProjectName.trim()
+    val scope = rememberCoroutineScope()
+    val renameNameIsValid = normalizedRenameName.isNotEmpty() &&
+        normalizedRenameName != "." &&
+        normalizedRenameName != ".." &&
+        '/' !in normalizedRenameName &&
+        '\\' !in normalizedRenameName
+    val otherProjects = remember(recentProjects, existingProjects) {
+        existingProjects.filterNot { file ->
+            recentProjects.any { recent -> recent.path == file.path }
+        }
+    }
+
+    fun openProject(project: RecentProject) {
+        try {
+            recentProjects = recordRecentProject(context, project)
+            recentProjectsError = false
+        } catch (_: JSONException) {
+            recentProjectsError = true
+        } catch (_: SecurityException) {
+            recentProjectsError = true
+        }
+        onOpenEditor(project.name, project.path, project.language)
+    }
+
     val projectNameIsValid = normalizedProjectName.isNotEmpty() &&
         normalizedProjectName != "." &&
         normalizedProjectName != ".." &&
@@ -106,6 +155,85 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
             .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxSize(),
+            contentPadding = PaddingValues(
+                top = 24.dp,
+                bottom = 112.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                Text(
+                    text = stringResource(R.string.project_recent_title),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+            when {
+                loadingRecentProjects -> item {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                }
+                recentProjectsError -> item {
+                    Text(
+                        text = stringResource(R.string.project_recent_error),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                recentProjects.isEmpty() -> item {
+                    Text(
+                        text = stringResource(R.string.project_recent_empty),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                else -> items(recentProjects, key = { it.path }) { project ->
+                    ProjectListItem(
+                        project = project,
+                        onClick = { openProject(project) },
+                        onRename = {
+                            projectToRename = project
+                            renameProjectName = project.name
+                            projectOperationError = null
+                        },
+                        onDelete = {
+                            projectToDelete = project
+                            projectOperationError = null
+                        },
+                    )
+                }
+            }
+            if (otherProjects.isNotEmpty()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.project_all_title),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                    )
+                }
+                items(otherProjects, key = { it.path }) { project ->
+                    ProjectListItem(
+                        project = project,
+                        onClick = { openProject(project) },
+                        onRename = {
+                            projectToRename = project
+                            renameProjectName = project.name
+                            projectOperationError = null
+                        },
+                        onDelete = {
+                            projectToDelete = project
+                            projectOperationError = null
+                        },
+                    )
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -130,15 +258,6 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
                         selectedLanguage = null
                         languageDialogVisible = true
                         actionsExpanded = false
-                    },
-                )
-                ProjectAction(
-                    label = stringResource(R.string.project_action_open),
-                    icon = Icons.Filled.FolderOpen,
-                    onClick = {
-                        actionsExpanded = false
-                        openProjectsError = null
-                        openProjectDialogVisible = true
                     },
                 )
                 ProjectAction(
@@ -167,84 +286,193 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
         }
     }
 
-    LaunchedEffect(openProjectDialogVisible, projectsDirectory) {
-        if (openProjectDialogVisible) {
-            loadingProjects = true
-            openProjectsError = null
-            val projects = try {
-                withContext(Dispatchers.IO) {
-                    if (!projectsDirectory.exists()) {
-                        emptyList()
-                    } else {
-                        projectsDirectory.listFiles()
-                            ?.filter { it.isDirectory }
-                            ?.sortedBy { it.name.lowercase() }
-                            ?: throw IOException("Could not list project folders.")
-                    }
+    LaunchedEffect(projectsDirectory) {
+        try {
+            val projects = withContext(Dispatchers.IO) {
+                val recent = readRecentProjects(context).filter { File(it.path).isDirectory }
+                val existing = if (!projectsDirectory.exists()) {
+                    emptyList()
+                } else {
+                    projectsDirectory.listFiles()
+                        ?.filter { it.isDirectory }
+                        ?.sortedBy { it.name.lowercase() }
+                        ?.map { project ->
+                            RecentProject(
+                                project.name,
+                                project.absolutePath,
+                                inferProjectLanguage(project),
+                            )
+                        }
+                        ?: throw IOException("Could not list project folders.")
                 }
-            } catch (_: IOException) {
-                null
-            } catch (_: SecurityException) {
-                null
+                recent to existing
             }
-            if (projects == null) {
-                openProjectsError = projectsReadError
-            } else {
-                existingProjects = projects
-            }
-            loadingProjects = false
+            recentProjects = projects.first
+            existingProjects = projects.second
+            recentProjectsError = false
+        } catch (_: IOException) {
+            recentProjectsError = true
+        } catch (_: JSONException) {
+            recentProjectsError = true
+        } catch (_: SecurityException) {
+            recentProjectsError = true
         }
+        loadingRecentProjects = false
     }
 
-    if (openProjectDialogVisible) {
+    projectToRename?.let { project ->
         AlertDialog(
-            onDismissRequest = { openProjectDialogVisible = false },
-            title = { Text(stringResource(R.string.project_open_title)) },
+            onDismissRequest = {
+                if (!projectOperationInProgress) projectToRename = null
+            },
+            title = { Text(stringResource(R.string.project_rename_title)) },
             text = {
-                when {
-                    loadingProjects -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                        Text(stringResource(R.string.project_open_loading))
-                    }
-                    openProjectsError != null -> Text(
-                        text = openProjectsError.orEmpty(),
-                        color = MaterialTheme.colorScheme.error,
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = renameProjectName,
+                        onValueChange = {
+                            renameProjectName = it
+                            projectOperationError = null
+                        },
+                        label = { Text(stringResource(R.string.project_name_label)) },
+                        singleLine = true,
+                        enabled = !projectOperationInProgress,
                     )
-                    existingProjects.isEmpty() -> Text(
-                        stringResource(R.string.project_open_empty),
-                    )
-                    else -> Column(
-                        modifier = Modifier
-                            .heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        existingProjects.forEach { project ->
-                            TextButton(
-                                onClick = {
-                                    openProjectDialogVisible = false
-                                    onOpenEditor(
-                                        project.name,
-                                        project.absolutePath,
-                                        pythonLanguageName,
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = project.name,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+                    projectOperationError?.let { error ->
+                        Text(
+                            text = error,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { openProjectDialogVisible = false }) {
+                TextButton(
+                    enabled = renameNameIsValid && !projectOperationInProgress,
+                    onClick = {
+                        if (!renameNameIsValid) return@TextButton
+                        if (normalizedRenameName == project.name) {
+                            projectToRename = null
+                            return@TextButton
+                        }
+                        scope.launch {
+                            projectOperationInProgress = true
+                            try {
+                                val renamedProject = withContext(Dispatchers.IO) {
+                                    renameProjectDirectory(project, normalizedRenameName)
+                                }
+                                recentProjects = recentProjects.map {
+                                    if (it.path == project.path) renamedProject else it
+                                }
+                                existingProjects = existingProjects
+                                    .map { if (it.path == project.path) renamedProject else it }
+                                    .sortedBy { it.name.lowercase() }
+                                projectToRename = null
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        replaceRecentProject(context, project.path, renamedProject)
+                                    }
+                                } catch (_: JSONException) {
+                                    recentProjectsError = true
+                                } catch (_: SecurityException) {
+                                    recentProjectsError = true
+                                }
+                            } catch (_: ProjectAlreadyExistsException) {
+                                projectOperationError =
+                                    context.getString(R.string.project_exists_error)
+                            } catch (_: IOException) {
+                                projectOperationError =
+                                    context.getString(R.string.project_rename_error)
+                            } catch (_: SecurityException) {
+                                projectOperationError =
+                                    context.getString(R.string.project_rename_error)
+                            } finally {
+                                projectOperationInProgress = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.project_rename_action))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !projectOperationInProgress,
+                    onClick = { projectToRename = null },
+                ) {
+                    Text(stringResource(R.string.project_dialog_cancel))
+                }
+            },
+        )
+    }
+
+    projectToDelete?.let { project ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!projectOperationInProgress) projectToDelete = null
+            },
+            title = { Text(stringResource(R.string.project_delete_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.project_delete_message, project.name))
+                    projectOperationError?.let { error ->
+                        Text(
+                            text = error,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !projectOperationInProgress,
+                    onClick = {
+                        scope.launch {
+                            projectOperationInProgress = true
+                            try {
+                                val deleted = withContext(Dispatchers.IO) {
+                                    deleteProjectDirectory(project)
+                                }
+                                if (!deleted) {
+                                    projectOperationError =
+                                        context.getString(R.string.project_delete_error)
+                                    return@launch
+                                }
+                                recentProjects = recentProjects.filterNot {
+                                    it.path == project.path
+                                }
+                                existingProjects = existingProjects.filterNot {
+                                    it.path == project.path
+                                }
+                                projectToDelete = null
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        removeRecentProject(context, project.path)
+                                    }
+                                } catch (_: JSONException) {
+                                    recentProjectsError = true
+                                } catch (_: SecurityException) {
+                                    recentProjectsError = true
+                                }
+                            } catch (_: SecurityException) {
+                                projectOperationError =
+                                    context.getString(R.string.project_delete_error)
+                            } finally {
+                                projectOperationInProgress = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.project_delete_action))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !projectOperationInProgress,
+                    onClick = { projectToDelete = null },
+                ) {
                     Text(stringResource(R.string.project_dialog_cancel))
                 }
             },
@@ -323,6 +551,7 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+
                 }
             },
             confirmButton = {
@@ -346,12 +575,15 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
                                             context.getString(R.string.project_create_error)
                                     } else {
                                         projectDetailsDialogVisible = false
-                                        onOpenEditor(
-                                            normalizedProjectName,
-                                            projectDirectory.absolutePath,
-                                            languageName,
+                                        openProject(
+                                            RecentProject(
+                                                normalizedProjectName,
+                                                projectDirectory.absolutePath,
+                                                languageName,
+                                            ),
                                         )
                                     }
+
                                 }
                             } catch (_: SecurityException) {
                                 projectCreationError =
@@ -369,6 +601,168 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
                 }
             },
         )
+    }
+}
+
+private fun readRecentProjects(context: Context): List<RecentProject> {
+    val serializedProjects = context.getSharedPreferences(
+        RECENT_PROJECTS_PREFERENCES,
+        Context.MODE_PRIVATE,
+    ).getString(RECENT_PROJECTS_KEY, null) ?: return emptyList()
+    val projects = JSONArray(serializedProjects)
+    return buildList(projects.length()) {
+        for (index in 0 until projects.length()) {
+            val project = projects.getJSONObject(index)
+            add(
+                RecentProject(
+                    name = project.getString("name"),
+                    path = project.getString("path"),
+                    language = project.getString("language"),
+                ),
+            )
+        }
+    }
+}
+
+private fun recordRecentProject(context: Context, project: RecentProject): List<RecentProject> {
+    val projects = (listOf(project) + readRecentProjects(context)
+        .filterNot { it.path == project.path })
+        .take(MAX_RECENT_PROJECTS)
+    saveRecentProjects(context, projects)
+    return projects
+}
+
+private fun replaceRecentProject(
+    context: Context,
+    oldPath: String,
+    updatedProject: RecentProject,
+) {
+    val projects = readRecentProjects(context).map {
+        if (it.path == oldPath) updatedProject else it
+    }
+    saveRecentProjects(context, projects)
+}
+
+private fun removeRecentProject(context: Context, path: String) {
+    saveRecentProjects(context, readRecentProjects(context).filterNot { it.path == path })
+}
+
+private fun saveRecentProjects(context: Context, projects: List<RecentProject>) {
+    val serializedProjects = JSONArray().apply {
+        projects.forEach { recentProject ->
+            put(
+                JSONObject()
+                    .put("name", recentProject.name)
+                    .put("path", recentProject.path)
+                    .put("language", recentProject.language),
+            )
+        }
+    }
+    context.getSharedPreferences(RECENT_PROJECTS_PREFERENCES, Context.MODE_PRIVATE)
+        .edit()
+        .putString(RECENT_PROJECTS_KEY, serializedProjects.toString())
+        .apply()
+}
+
+private class ProjectAlreadyExistsException : Exception()
+
+private fun renameProjectDirectory(project: RecentProject, newName: String): RecentProject {
+    val source = File(project.path)
+    val parent = source.parentFile ?: throw IOException("Project has no parent directory.")
+    val destination = File(parent, newName)
+    if (destination.exists()) throw ProjectAlreadyExistsException()
+    if (!source.renameTo(destination)) throw IOException("Could not rename project directory.")
+    return project.copy(name = newName, path = destination.absolutePath)
+}
+
+private fun deleteProjectDirectory(project: RecentProject): Boolean {
+    val directory = File(project.path)
+    return !directory.exists() || directory.deleteRecursively()
+}
+
+private fun inferProjectLanguage(projectDirectory: File): String {
+    val sourceFiles = projectDirectory.walkTopDown()
+        .maxDepth(3)
+        .filter { it.isFile }
+        .take(100)
+        .toList()
+    return when {
+        sourceFiles.any { it.extension.equals("py", ignoreCase = true) } -> "Python"
+        sourceFiles.any { it.extension.equals("kt", ignoreCase = true) } -> "Kotlin"
+        sourceFiles.any { it.extension.equals("java", ignoreCase = true) } -> "Java"
+        sourceFiles.any { it.extension.equals("ts", ignoreCase = true) } -> "TypeScript"
+        sourceFiles.any { it.extension.equals("js", ignoreCase = true) } -> "JavaScript"
+        else -> "Text"
+    }
+}
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+private fun ProjectListItem(
+    project: RecentProject,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { menuExpanded = true },
+            ),
+    ) {
+        Box {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FolderOpen,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = project.name,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = project.path,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.project_rename_action)) },
+                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onRename()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.project_delete_action)) },
+                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    },
+                )
+            }
+        }
     }
 }
 
