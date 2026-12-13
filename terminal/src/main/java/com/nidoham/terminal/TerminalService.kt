@@ -60,8 +60,11 @@ class TerminalService : Service() {
             this@TerminalService.runPackageCommand(packageName, install, callback)
         }
 
-        fun checkPackageInstalled(callback: (installed: Boolean?, error: String?) -> Unit) {
-            this@TerminalService.checkPythonPackageInstalled(callback)
+        fun checkPackageInstalled(
+            packageName: String,
+            callback: (installed: Boolean?, error: String?) -> Unit,
+        ) {
+            this@TerminalService.checkPackageInstalled(packageName, callback)
         }
 
         fun isPackageCommandInProgress(): Boolean = packageCommandInProgress
@@ -233,7 +236,8 @@ class TerminalService : Service() {
         install: Boolean,
         callback: (success: Boolean, message: String) -> Unit,
     ) {
-        if (packageName != "python") {
+        val termuxPackage = resolveTermuxPackageName(packageName)
+        if (termuxPackage == null) {
             mainHandler.post {
                 try {
                     callback(false, "Unsupported package: $packageName")
@@ -251,15 +255,15 @@ class TerminalService : Service() {
                 var message: String
                 try {
                     val command = if (install) {
-                        "pkg install -y python"
+                        "pkg install -y $termuxPackage"
                     } else {
-                        "pkg uninstall -y python"
+                        "pkg uninstall -y $termuxPackage"
                     }
                     val (exitCode, output) = executeTermuxCommand(command)
                     success = exitCode == 0
                     message = if (success) {
-                        if (install) "Python installed successfully."
-                        else "Python uninstalled successfully."
+                        if (install) "$packageName installed successfully."
+                        else "$packageName uninstalled successfully."
                     } else {
                         val details = output.trim()
                         buildString {
@@ -268,8 +272,8 @@ class TerminalService : Service() {
                         }
                     }
                 } catch (exception: Exception) {
-                    Log.e("TerminalService", "Unable to run the Python package command", exception)
-                    message = exception.message ?: "Unable to run the Python package command."
+                    Log.e("TerminalService", "Unable to run the $packageName package command", exception)
+                    message = exception.message ?: "Unable to run the $packageName package command."
                 }
 
                 mainHandler.post {
@@ -282,7 +286,7 @@ class TerminalService : Service() {
                 }
             }
         } catch (exception: RejectedExecutionException) {
-            Log.e("TerminalService", "Unable to queue the Python package command", exception)
+            Log.e("TerminalService", "Unable to queue the $packageName package command", exception)
             mainHandler.post {
                 packageCommandInProgress = false
                 try {
@@ -294,9 +298,17 @@ class TerminalService : Service() {
         }
     }
 
-    private fun checkPythonPackageInstalled(
+    private fun checkPackageInstalled(
+        packageName: String,
         callback: (installed: Boolean?, error: String?) -> Unit,
     ) {
+        val termuxPackage = resolveTermuxPackageName(packageName)
+        if (termuxPackage == null) {
+            mainHandler.post {
+                callback(null, "Unsupported package: $packageName")
+            }
+            return
+        }
         startService(Intent(this, TerminalService::class.java))
         try {
             bootstrapExecutor.execute {
@@ -304,7 +316,7 @@ class TerminalService : Service() {
                 var error: String? = null
                 try {
                     val (exitCode, output) =
-                        executeTermuxCommand("dpkg-query -W -f='\${Status}' python")
+                        executeTermuxCommand("dpkg-query -W -f='\${Status}' $termuxPackage")
                     installed = when {
                         exitCode == 0 -> output.trim() == "install ok installed"
                         output.contains("no packages found", ignoreCase = true) -> false
@@ -312,15 +324,15 @@ class TerminalService : Service() {
                     }
                     if (installed == null) {
                         error = buildString {
-                            append("Unable to query the Python package status (exit code $exitCode).")
+                            append("Unable to query the $packageName package status (exit code $exitCode).")
                             output.trim().takeIf(String::isNotEmpty)?.let {
                                 append('\n').append(it)
                             }
                         }
                     }
                 } catch (exception: Exception) {
-                    Log.e("TerminalService", "Unable to query the Python package status", exception)
-                    error = exception.message ?: "Unable to query the Python package status."
+                    Log.e("TerminalService", "Unable to query the $packageName package status", exception)
+                    error = exception.message ?: "Unable to query the $packageName package status."
                 }
 
                 mainHandler.post {
@@ -332,7 +344,7 @@ class TerminalService : Service() {
                 }
             }
         } catch (exception: RejectedExecutionException) {
-            Log.e("TerminalService", "Unable to queue the Python package status query", exception)
+            Log.e("TerminalService", "Unable to queue the $packageName package status query", exception)
             mainHandler.post {
                 try {
                     callback(null, "Terminal service is shutting down. Try again.")
@@ -340,7 +352,14 @@ class TerminalService : Service() {
                     stopSelf()
                 }
             }
+
         }
+    }
+
+    private fun resolveTermuxPackageName(pluginId: String): String? = when (pluginId) {
+        "python" -> "python"
+        "java" -> "openjdk-17"
+        else -> null
     }
 
     private fun executeTermuxCommand(command: String): Pair<Int, String> {

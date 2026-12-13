@@ -38,9 +38,13 @@ fun ConsoleScreen(
     }
 }
 
-private fun buildProjectCommand(projectPath: String, language: String, fileName: String): String {
+internal fun buildProjectCommand(projectPath: String, language: String, fileName: String): String {
     val runCommand = when (language.lowercase()) {
         "python" -> "python ${quoteForShell(fileName)}"
+        "java" -> {
+            val className = fileName.substringAfterLast('/').substringBeforeLast('.')
+            "javac -d . ${quoteForShell(fileName)} && java ${quoteForShell(className)}"
+        }
         else -> "printf '%s\\n' ${quoteForShell("No runner configured for $language yet.")}"
     }
     return "cd -- ${quoteForShell(projectPath)} && $runCommand"

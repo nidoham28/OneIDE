@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -216,7 +217,20 @@ fun EditorScreen(
         }
     }
 
+    fun closeOpenFile(fileName: String) {
+        val index = openFiles.indexOf(fileName)
+        if (index < 0) return
+
+        val remainingFiles = openFiles.toMutableList().apply { removeAt(index) }
+        openFiles = remainingFiles
+        if (activeFileName == fileName) {
+            activeFileName = remainingFiles.getOrNull(index.coerceAtMost(remainingFiles.lastIndex))
+                .orEmpty()
+        }
+    }
+
     fun saveActiveFile() {
+        if (activeFileName.isEmpty()) return
         try {
             val root = File(projectPath).canonicalFile
             val file = File(root, activeFileName).canonicalFile
@@ -239,6 +253,7 @@ fun EditorScreen(
     }
 
     fun runActiveFile() {
+        if (activeFileName.isEmpty()) return
         try {
             val root = File(projectPath).canonicalFile
             val file = File(root, activeFileName).canonicalFile
@@ -262,7 +277,7 @@ fun EditorScreen(
     }
 
     LaunchedEffect(projectPath, activeFileName) {
-        if (activeFileName !in dirtyFiles) {
+        if (activeFileName.isNotEmpty() && activeFileName !in dirtyFiles) {
             val fileContent = try {
                 val root = File(projectPath).canonicalFile
                 val file = File(root, activeFileName).canonicalFile
@@ -331,7 +346,7 @@ fun EditorScreen(
                             .ifEmpty { listOf(initialFileName) }
                         sourceBuffers = sourceBuffers.filterKeys { !isWithinItem(it) }
                         dirtyFiles = dirtyFiles.filterNot(::isWithinItem).toSet()
-                        if (isWithinItem(activeFileName)) {
+                        if (activeFileName.isEmpty() || isWithinItem(activeFileName)) {
                             activeFileName = openFiles.first()
                         }
                     }
@@ -428,7 +443,10 @@ fun EditorScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = ::runActiveFile) {
+                        IconButton(
+                            enabled = activeFileName.isNotEmpty(),
+                            onClick = ::runActiveFile,
+                        ) {
                             Icon(
                                 Icons.Filled.PlayArrow,
                                 contentDescription = stringResource(R.string.editor_run),
@@ -442,7 +460,10 @@ fun EditorScreen(
                                 contentDescription = stringResource(R.string.editor_open_project_files),
                             )
                         }
-                        IconButton(onClick = ::saveActiveFile) {
+                        IconButton(
+                            enabled = activeFileName.isNotEmpty(),
+                            onClick = ::saveActiveFile,
+                        ) {
                             Icon(
                                 Icons.Filled.Save,
                                 contentDescription = stringResource(R.string.editor_save),
@@ -472,17 +493,36 @@ fun EditorScreen(
                     .padding(editorContentPadding)
                     .imePadding(),
             ) {
-                PrimaryScrollableTabRow(
-                    selectedTabIndex = openFiles.indexOf(activeFileName).coerceAtLeast(0),
-                    containerColor = MaterialTheme.colorScheme.background,
-                    edgePadding = 8.dp,
-                ) {
-                    openFiles.forEachIndexed { index, fileName ->
-                        Tab(
-                            selected = index == openFiles.indexOf(activeFileName),
-                            onClick = { activeFileName = fileName },
-                            text = { Text(fileName) },
-                        )
+                if (openFiles.isNotEmpty()) {
+                    PrimaryScrollableTabRow(
+                        selectedTabIndex = openFiles.indexOf(activeFileName).coerceAtLeast(0),
+                        containerColor = MaterialTheme.colorScheme.background,
+                        edgePadding = 8.dp,
+                    ) {
+                        openFiles.forEachIndexed { index, fileName ->
+                            Tab(
+                                selected = index == openFiles.indexOf(activeFileName),
+                                onClick = { activeFileName = fileName },
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(fileName, maxLines = 1)
+                                        IconButton(
+                                            onClick = { closeOpenFile(fileName) },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = stringResource(
+                                                    R.string.editor_close_tab,
+                                                    fileName,
+                                                ),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -493,19 +533,23 @@ fun EditorScreen(
                         .background(MaterialTheme.colorScheme.background)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
-                    val source = sourceBuffers[activeFileName].orEmpty()
-                    SoraEditor(
-                        value = source,
-                        language = languageForFile(activeFileName, language),
-                        onValueChange = {
-                            sourceBuffers = sourceBuffers + (activeFileName to it)
-                            dirtyFiles = dirtyFiles + activeFileName
-                        },
-                        editorReference = soraEditorReference,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    if (activeFileName.isEmpty()) {
+                        Text(stringResource(R.string.editor_no_open_files))
+                    } else {
+                        val source = sourceBuffers[activeFileName].orEmpty()
+                        SoraEditor(
+                            value = source,
+                            language = languageForFile(activeFileName, language),
+                            onValueChange = {
+                                sourceBuffers = sourceBuffers + (activeFileName to it)
+                                dirtyFiles = dirtyFiles + activeFileName
+                            },
+                            editorReference = soraEditorReference,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
-                if (imeVisible) {
+                if (imeVisible && activeFileName.isNotEmpty()) {
                     activeEditor?.let { editor -> SoraSymbolInputBar(editor) }
                 }
             }

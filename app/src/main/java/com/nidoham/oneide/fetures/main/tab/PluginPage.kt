@@ -61,8 +61,7 @@ import kotlin.time.Duration.Companion.milliseconds
 
 internal const val PLUGIN_PREFERENCES = "plugin_preferences"
 internal const val PYTHON_INSTALLED_KEY = "plugin_python_installed"
-private const val PYTHON_STATUS_KEY = "plugin_python_status"
-private const val PYTHON_ERROR_KEY = "plugin_python_error"
+internal const val JAVA_INSTALLED_KEY = "plugin_java_installed"
 private const val STATUS_INSTALLED = "installed"
 private const val STATUS_NOT_INSTALLED = "not_installed"
 private const val STATUS_INSTALLING = "installing"
@@ -86,6 +85,13 @@ private val pluginCatalog = listOf(
         category = "Languages",
         logo = R.drawable.lang_python,
     ),
+    Plugin(
+        id = "java",
+        name = "Java",
+        description = "Java language support with the OpenJDK compiler and runtime.",
+        category = "Languages",
+        logo = R.drawable.lang_java,
+    ),
 )
 
 @Composable
@@ -96,56 +102,82 @@ fun PluginPage(title: String, description: String) {
     val pluginPreferences = remember(appContext) {
         appContext.getSharedPreferences(PLUGIN_PREFERENCES, Context.MODE_PRIVATE)
     }
-    var isPythonInstalled by remember(pluginPreferences) {
-        mutableStateOf(pluginPreferences.getBoolean(PYTHON_INSTALLED_KEY, false))
-    }
-    var pythonStatus by remember(pluginPreferences) {
+    var installedPlugins by remember(pluginPreferences) {
         mutableStateOf(
-            pluginPreferences.getString(PYTHON_STATUS_KEY, null)
-                ?: if (pluginPreferences.getBoolean(PYTHON_INSTALLED_KEY, false)) {
-                    STATUS_INSTALLED
-                } else {
-                    STATUS_NOT_INSTALLED
-                },
+            pluginCatalog.associate { plugin ->
+                plugin.id to pluginPreferences.getBoolean(installedPreferenceKey(plugin.id), false)
+            },
         )
     }
-    var pythonError by remember(pluginPreferences) {
-        mutableStateOf(pluginPreferences.getString(PYTHON_ERROR_KEY, null))
+    var pluginStatuses by remember(pluginPreferences) {
+        mutableStateOf(
+            pluginCatalog.associate { plugin ->
+                val installed = pluginPreferences.getBoolean(installedPreferenceKey(plugin.id), false)
+                plugin.id to (
+                    pluginPreferences.getString(statusPreferenceKey(plugin.id), null)
+                        ?: if (installed) STATUS_INSTALLED else STATUS_NOT_INSTALLED
+                    )
+            },
+        )
     }
-    var isCheckingPython by remember { mutableStateOf(true) }
+    var isCheckingPlugins by remember { mutableStateOf(true) }
+    var pendingStatusChecks by remember { mutableStateOf(0) }
     var terminalBinder by remember { mutableStateOf<TerminalService.TerminalBinder?>(null) }
 
-    fun restoreStablePythonStatus() {
-        isPythonInstalled = pluginPreferences.getBoolean(PYTHON_INSTALLED_KEY, false)
-        pythonStatus = if (isPythonInstalled) STATUS_INSTALLED else STATUS_NOT_INSTALLED
-        pythonError = null
+    fun storePluginStatus(
+        pluginId: String,
+        status: String,
+        installed: Boolean? = null,
+        error: String? = null,
+    ) {
+        pluginStatuses = pluginStatuses + (pluginId to status)
+        if (installed != null) {
+            installedPlugins = installedPlugins + (pluginId to installed)
+        }
         pluginPreferences.edit {
-            putString(PYTHON_STATUS_KEY, pythonStatus)
-                .remove(PYTHON_ERROR_KEY)
+            putString(statusPreferenceKey(pluginId), status)
+            if (installed != null) {
+                putBoolean(installedPreferenceKey(pluginId), installed)
+            }
+            if (error == null) {
+                remove(errorPreferenceKey(pluginId))
+            } else {
+                putString(errorPreferenceKey(pluginId), error)
+            }
         }
     }
 
-    fun refreshPythonInstalled(binder: TerminalService.TerminalBinder) {
-        isCheckingPython = true
-        binder.checkPackageInstalled { installed, error ->
-            isCheckingPython = false
-            if (installed == null) {
-                val message = error ?: "Unable to query the Python package status."
-                pythonStatus = STATUS_FAILED
-                pythonError = message
-                pluginPreferences.edit {
-                    putString(PYTHON_STATUS_KEY, STATUS_FAILED)
-                        .putString(PYTHON_ERROR_KEY, message)
+    fun restoreStablePluginStatuses() {
+        pluginCatalog.forEach { plugin ->
+            val installed = pluginPreferences.getBoolean(installedPreferenceKey(plugin.id), false)
+            storePluginStatus(
+                pluginId = plugin.id,
+                status = if (installed) STATUS_INSTALLED else STATUS_NOT_INSTALLED,
+                installed = installed,
+            )
+        }
+    }
+
+    fun refreshPluginStatuses(binder: TerminalService.TerminalBinder) {
+        pendingStatusChecks = pluginCatalog.size
+        isCheckingPlugins = pendingStatusChecks > 0
+        pluginCatalog.forEach { plugin ->
+            binder.checkPackageInstalled(plugin.id) { installed, error ->
+                if (installed == null) {
+                    storePluginStatus(
+                        pluginId = plugin.id,
+                        status = STATUS_FAILED,
+                        error = error ?: "Unable to query the ${plugin.name} package status.",
+                    )
+                } else {
+                    storePluginStatus(
+                        pluginId = plugin.id,
+                        status = if (installed) STATUS_INSTALLED else STATUS_NOT_INSTALLED,
+                        installed = installed,
+                    )
                 }
-            } else {
-                isPythonInstalled = installed
-                pythonStatus = if (installed) STATUS_INSTALLED else STATUS_NOT_INSTALLED
-                pythonError = null
-                pluginPreferences.edit {
-                    putBoolean(PYTHON_INSTALLED_KEY, installed)
-                        .putString(PYTHON_STATUS_KEY, pythonStatus)
-                        .remove(PYTHON_ERROR_KEY)
-                }
+                pendingStatusChecks--
+                isCheckingPlugins = pendingStatusChecks > 0
             }
         }
     }
@@ -156,22 +188,28 @@ fun PluginPage(title: String, description: String) {
                 val connectedBinder = binder as? TerminalService.TerminalBinder
                 terminalBinder = connectedBinder
                 if (connectedBinder == null) {
-                    isCheckingPython = false
+                    isCheckingPlugins = false
                 } else if (connectedBinder.isPackageCommandInProgress()) {
-                    isCheckingPython = false
+                    isCheckingPlugins = false
                 } else {
-                    if (pythonStatus == STATUS_INSTALLING || pythonStatus == STATUS_UNINSTALLING) {
-                        restoreStablePythonStatus()
+                    if (pluginStatuses.values.any {
+                            it == STATUS_INSTALLING || it == STATUS_UNINSTALLING
+                        }
+                    ) {
+                        restoreStablePluginStatuses()
                     }
-                    refreshPythonInstalled(connectedBinder)
+                    refreshPluginStatuses(connectedBinder)
                 }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 terminalBinder = null
-                isCheckingPython = false
-                if (pythonStatus == STATUS_INSTALLING || pythonStatus == STATUS_UNINSTALLING) {
-                    restoreStablePythonStatus()
+                isCheckingPlugins = false
+                if (pluginStatuses.values.any {
+                        it == STATUS_INSTALLING || it == STATUS_UNINSTALLING
+                    }
+                ) {
+                    restoreStablePluginStatuses()
                 }
             }
         }
@@ -183,23 +221,35 @@ fun PluginPage(title: String, description: String) {
             serviceConnection,
             Context.BIND_AUTO_CREATE,
         )
-        if (!bound) isCheckingPython = false
+        if (!bound) isCheckingPlugins = false
         onDispose {
             if (bound) appContext.unbindService(serviceConnection)
         }
     }
 
-    LaunchedEffect(pythonStatus, pluginPreferences) {
-        val pendingStatus = pythonStatus
-        if (pendingStatus == STATUS_INSTALLING || pendingStatus == STATUS_UNINSTALLING) {
+    LaunchedEffect(pluginStatuses, pluginPreferences) {
+        if (pluginStatuses.values.any {
+                it == STATUS_INSTALLING || it == STATUS_UNINSTALLING
+            }
+        ) {
             while (true) {
                 delay(500.milliseconds)
-                val persistedStatus =
-                    pluginPreferences.getString(PYTHON_STATUS_KEY, pendingStatus) ?: pendingStatus
-                if (persistedStatus != pendingStatus) {
-                    isPythonInstalled = pluginPreferences.getBoolean(PYTHON_INSTALLED_KEY, false)
-                    pythonStatus = persistedStatus
-                    pythonError = pluginPreferences.getString(PYTHON_ERROR_KEY, null)
+                pluginCatalog.forEach { plugin ->
+                    val persistedStatus = pluginPreferences.getString(
+                        statusPreferenceKey(plugin.id),
+                        pluginStatuses.getValue(plugin.id),
+                    ) ?: pluginStatuses.getValue(plugin.id)
+                    if (persistedStatus != pluginStatuses.getValue(plugin.id)) {
+                        storePluginStatus(
+                            pluginId = plugin.id,
+                            status = persistedStatus,
+                            installed = pluginPreferences.getBoolean(
+                                installedPreferenceKey(plugin.id),
+                                false,
+                            ),
+                            error = pluginPreferences.getString(errorPreferenceKey(plugin.id), null),
+                        )
+                    }
                 }
             }
         }
@@ -313,15 +363,16 @@ fun PluginPage(title: String, description: String) {
                 }
             } else {
                 items(filteredPlugins, key = { it.id }) { plugin ->
-                    val isInstalled = plugin.id == "python" && isPythonInstalled
-                    val isInstalling = pythonStatus == STATUS_INSTALLING
-                    val isUninstalling = pythonStatus == STATUS_UNINSTALLING
+                    val isInstalled = installedPlugins[plugin.id] == true
+                    val status = pluginStatuses[plugin.id] ?: STATUS_NOT_INSTALLED
+                    val isInstalling = status == STATUS_INSTALLING
+                    val isUninstalling = status == STATUS_UNINSTALLING
                     val isBusy = isInstalling || isUninstalling
                     PluginListItem(
                         plugin = plugin,
                         isInstalled = isInstalled,
-                        actionEnabled = !isBusy && !isCheckingPython && terminalBinder != null,
-                        operationStatus = if (isCheckingPython) STATUS_CHECKING else pythonStatus,
+                        actionEnabled = !isBusy && !isCheckingPlugins && terminalBinder != null,
+                        operationStatus = if (isCheckingPlugins) STATUS_CHECKING else status,
                         onInstallClick = click@{
                             val commandBinder = terminalBinder
                             if (commandBinder == null) {
@@ -330,46 +381,35 @@ fun PluginPage(title: String, description: String) {
                             val install = !isInstalled
                             val pendingStatus =
                                 if (install) STATUS_INSTALLING else STATUS_UNINSTALLING
-                            pythonStatus = pendingStatus
-                            pythonError = null
-                            pluginPreferences.edit()
-                                .putString(PYTHON_STATUS_KEY, pendingStatus)
-                                .remove(PYTHON_ERROR_KEY)
-                                .apply()
+                            storePluginStatus(plugin.id, pendingStatus)
 
                             try {
                                 appContext.startService(
                                     Intent(appContext, TerminalService::class.java),
                                 )
-                                commandBinder.runPackageCommand("python", install) { success, message ->
+                                commandBinder.runPackageCommand(plugin.id, install) { success, message ->
                                     if (success) {
-                                        isPythonInstalled = install
-                                        pythonStatus =
-                                            if (install) STATUS_INSTALLED else STATUS_NOT_INSTALLED
-                                        pythonError = null
-                                        pluginPreferences.edit {
-                                            putBoolean(PYTHON_INSTALLED_KEY, install)
-                                                .putString(PYTHON_STATUS_KEY, pythonStatus)
-                                                .remove(PYTHON_ERROR_KEY)
-                                        }
+                                        storePluginStatus(
+                                            pluginId = plugin.id,
+                                            status = if (install) STATUS_INSTALLED else STATUS_NOT_INSTALLED,
+                                            installed = install,
+                                        )
                                     } else {
-                                        pythonStatus = STATUS_FAILED
-                                        pythonError = message
-                                        pluginPreferences.edit {
-                                            putString(PYTHON_STATUS_KEY, STATUS_FAILED)
-                                                .putString(PYTHON_ERROR_KEY, message)
-                                        }
+                                        storePluginStatus(
+                                            pluginId = plugin.id,
+                                            status = STATUS_FAILED,
+                                            error = message,
+                                        )
                                     }
                                 }
                             } catch (exception: Exception) {
-                                pythonStatus = STATUS_FAILED
                                 val message =
                                     exception.message ?: "Unable to start the package command."
-                                pythonError = message
-                                pluginPreferences.edit {
-                                    putString(PYTHON_STATUS_KEY, STATUS_FAILED)
-                                        .putString(PYTHON_ERROR_KEY, message)
-                                }
+                                storePluginStatus(
+                                    pluginId = plugin.id,
+                                    status = STATUS_FAILED,
+                                    error = message,
+                                )
                             }
                         },
                     )
@@ -378,6 +418,16 @@ fun PluginPage(title: String, description: String) {
         }
     }
 }
+
+private fun installedPreferenceKey(pluginId: String): String = when (pluginId) {
+    "python" -> PYTHON_INSTALLED_KEY
+    "java" -> JAVA_INSTALLED_KEY
+    else -> "plugin_${pluginId}_installed"
+}
+
+private fun statusPreferenceKey(pluginId: String): String = "plugin_${pluginId}_status"
+
+private fun errorPreferenceKey(pluginId: String): String = "plugin_${pluginId}_error"
 
 @Composable
 private fun PluginListItem(

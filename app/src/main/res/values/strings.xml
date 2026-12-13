@@ -31,6 +31,8 @@
     <string name="project_no_installed_languages">No programming languages are installed. Install a language from Plugins first.</string>
     <string name="project_language_python">Python</string>
     <string name="project_language_python_description">Python language support, linting, and quick fixes.</string>
+    <string name="project_language_java">Java</string>
+    <string name="project_language_java_description">Java language support with the OpenJDK compiler and runtime.</string>
     <string name="project_language_category">Languages</string>
     <string name="project_language_selected">Selected</string>
     <string name="project_dialog_select">Select</string>
@@ -52,6 +54,8 @@
     <string name="editor_save">Save file</string>
     <string name="editor_options">Editor options</string>
     <string name="editor_no_files">No files in this project folder yet.</string>
+    <string name="editor_no_open_files">No open files</string>
+    <string name="editor_close_tab">Close %1$s</string>
     <string name="editor_file_open_error">Could not open %1$s.</string>
     <string name="editor_file_save_success">Saved %1$s.</string>
     <string name="editor_file_save_error">Could not save %1$s.</string>

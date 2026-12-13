@@ -11,6 +11,18 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.util.zip.ZipInputStream
 
+private const val BOOTSTRAP_ARM_ASSET = "bootstrap-arm.zip"
+private const val BOOTSTRAP_AARCH64_ASSET = "bootstrap-aarch64.zip"
+
+internal fun bootstrapAssetForAbis(supportedAbis: Array<String>): String? =
+    supportedAbis.firstNotNullOfOrNull { abi ->
+        when (abi) {
+            "arm64-v8a" -> BOOTSTRAP_AARCH64_ASSET
+            "armeabi-v7a" -> BOOTSTRAP_ARM_ASSET
+            else -> null
+        }
+    }
+
 internal class TerminalBootstrapInstaller(private val context: Context) {
     private val prefixDirectory = File(context.filesDir, "usr")
     private val stagingDirectory = File(context.filesDir, ".usr-bootstrap-staging")
@@ -33,9 +45,10 @@ internal class TerminalBootstrapInstaller(private val context: Context) {
             writeSetupMarker()
             return prefixDirectory
         }
-        if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) {
-            throw IOException("The bundled bootstrap is only available for arm64-v8a.")
-        }
+        val bootstrapAsset = bootstrapAssetForAbis(Build.SUPPORTED_ABIS)
+            ?: throw IOException(
+                "The bundled bootstrap is only available for armeabi-v7a and arm64-v8a.",
+            )
 
         if (stagingDirectory.exists() && !stagingDirectory.deleteRecursively()) {
             throw IOException("Unable to clear the incomplete bootstrap staging directory.")
@@ -45,7 +58,7 @@ internal class TerminalBootstrapInstaller(private val context: Context) {
 
         var installed = false
         try {
-            extractBootstrap()
+            extractBootstrap(bootstrapAsset)
             relocateTextFiles(stagingDirectory)
             relocateAptShellPaths(stagingDirectory)
             createSymlinks()
@@ -83,12 +96,12 @@ internal class TerminalBootstrapInstaller(private val context: Context) {
         setupMarker.writeText(ROOTFS_SETUP_MARKER, Charsets.UTF_8)
     }
 
-    private fun extractBootstrap() {
+    private fun extractBootstrap(bootstrapAsset: String) {
         var entryCount = 0
         var extractedBytes = 0L
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
 
-        context.assets.open(BOOTSTRAP_ASSET).use { asset ->
+        context.assets.open(bootstrapAsset).use { asset ->
             ZipInputStream(asset.buffered()).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
@@ -428,16 +441,15 @@ internal class TerminalBootstrapInstaller(private val context: Context) {
     }
 
     private companion object {
-        const val BOOTSTRAP_ASSET = "bootstrap-aarch64.zip"
-        const val DEB_REBASE_HOOK_ASSET = "oneide-deb-rebase-hook.sh"
-        const val SYMLINKS_FILE = "SYMLINKS.txt"
-        const val SYMLINK_SEPARATOR = '←'
-        const val BOOTSTRAP_SOURCE_DATA_DIRECTORY = "/data/data/com.termux"
-        const val OWNER_READ_WRITE_EXECUTE = 0x1C0
-        const val MAX_ENTRIES = 10_000
-        const val MAX_SYMLINKS_BYTES = 2 * 1024 * 1024
-        const val MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024L
-        const val MAX_UNPACKED_BYTES = 512 * 1024 * 1024L
-        const val ROOTFS_SETUP_MARKER = "oneide-rootfs-setup-v1"
+        private const val DEB_REBASE_HOOK_ASSET = "oneide-deb-rebase-hook.sh"
+        private const val SYMLINKS_FILE = "SYMLINKS.txt"
+        private const val SYMLINK_SEPARATOR = '←'
+        private const val BOOTSTRAP_SOURCE_DATA_DIRECTORY = "/data/data/com.termux"
+        private const val OWNER_READ_WRITE_EXECUTE = 0x1C0
+        private const val MAX_ENTRIES = 10_000
+        private const val MAX_SYMLINKS_BYTES = 2 * 1024 * 1024
+        private const val MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024L
+        private const val MAX_UNPACKED_BYTES = 512 * 1024 * 1024L
+        private const val ROOTFS_SETUP_MARKER = "oneide-rootfs-setup-v1"
     }
 }

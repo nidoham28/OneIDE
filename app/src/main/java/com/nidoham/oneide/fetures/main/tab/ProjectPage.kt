@@ -90,6 +90,13 @@ private val pythonLanguage = ProjectLanguage(
     logo = R.drawable.lang_python,
 )
 
+private val javaLanguage = ProjectLanguage(
+    name = R.string.project_language_java,
+    description = R.string.project_language_java_description,
+    category = R.string.project_language_category,
+    logo = R.drawable.lang_java,
+)
+
 private data class RecentProject(
     val name: String,
     val path: String,
@@ -267,6 +274,9 @@ fun ProjectPage(onOpenEditor: (String, String, String) -> Unit) {
                         installedLanguages = buildList {
                             if (pluginPreferences.getBoolean(PYTHON_INSTALLED_KEY, false)) {
                                 add(pythonLanguage)
+                            }
+                            if (pluginPreferences.getBoolean(JAVA_INSTALLED_KEY, false)) {
+                                add(javaLanguage)
                             }
                         }
                         selectedLanguage = null
@@ -943,6 +953,7 @@ private fun inferProjectLanguage(projectDirectory: File): String {
 
 private fun projectLanguageLogo(language: String): Int? = when (language.lowercase()) {
     "python" -> R.drawable.lang_python
+    "java" -> R.drawable.lang_java
     else -> null
 }
 
