@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,12 +47,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -67,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
@@ -74,11 +80,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.nidoham.oneide.R
+import com.nidoham.oneide.fetures.project.PackageManagement
 import com.unnamed.b.atv.model.TreeNode
 import com.unnamed.b.atv.view.AndroidTreeView
 import io.github.rosemoe.sora.event.ContentChangeEvent
@@ -87,8 +96,11 @@ import io.github.rosemoe.sora.widget.SymbolInputView
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val editorQuickSymbols = listOf(
     "Tab" to "\t",
@@ -155,13 +167,32 @@ fun EditorScreen(
         mutableStateOf(listOf(initialFileName))
     }
     var sourceBuffers by rememberSaveable(projectPath, stateSaver = sourceBuffersSaver) {
-        mutableStateOf(mapOf(initialFileName to ""))
+        mutableStateOf(emptyMap())
+    }
+    var dirtyFiles by rememberSaveable(
+        projectPath,
+        stateSaver = listSaver<Set<String>, String>(
+            save = { files -> files.toList() },
+            restore = { files -> files.toSet() },
+        ),
+    ) {
+        mutableStateOf(emptySet())
     }
     var treeRefresh by remember(projectPath) { mutableStateOf(0) }
     var building by remember { mutableStateOf(false) }
+    var treeActionRequest by remember { mutableStateOf<ProjectTreeActionRequest?>(null) }
+    var treeActionName by rememberSaveable(projectPath) { mutableStateOf("") }
+    var treeActionError by remember { mutableStateOf<String?>(null) }
+    var treeOperationInProgress by remember { mutableStateOf(false) }
 
     fun showMessage(message: String) {
         coroutineScope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    fun requestTreeAction(item: ProjectTreeItem, action: ProjectTreeAction) {
+        treeActionName = if (action == ProjectTreeAction.Rename) item.displayName else ""
+        treeActionError = null
+        treeActionRequest = ProjectTreeActionRequest(item, action)
     }
 
     fun openProjectFile(relativePath: String) {
@@ -172,7 +203,9 @@ fun EditorScreen(
                 showMessage(context.getString(R.string.editor_file_open_error, relativePath))
                 return
             }
-            sourceBuffers = sourceBuffers + (relativePath to file.readText())
+            if (relativePath !in dirtyFiles) {
+                sourceBuffers = sourceBuffers + (relativePath to file.readText())
+            }
             if (relativePath !in openFiles) openFiles = openFiles + relativePath
             activeFileName = relativePath
             coroutineScope.launch { drawerState.close() }
@@ -191,7 +224,11 @@ fun EditorScreen(
                 showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
                 return
             }
-            file.writeText(sourceBuffers[activeFileName].orEmpty())
+            val content = soraEditorReference.editor?.text?.toString()
+                ?: sourceBuffers[activeFileName].orEmpty()
+            sourceBuffers = sourceBuffers + (activeFileName to content)
+            file.writeText(content)
+            dirtyFiles = dirtyFiles - activeFileName
             treeRefresh += 1
             showMessage(context.getString(R.string.editor_file_save_success, activeFileName))
         } catch (_: IOException) {
@@ -221,6 +258,98 @@ fun EditorScreen(
             showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
         } catch (_: SecurityException) {
             showMessage(context.getString(R.string.editor_file_save_error, activeFileName))
+        }
+    }
+
+    LaunchedEffect(projectPath, activeFileName) {
+        if (activeFileName !in dirtyFiles) {
+            val fileContent = try {
+                val root = File(projectPath).canonicalFile
+                val file = File(root, activeFileName).canonicalFile
+                if (!file.toPath().startsWith(root.toPath())) {
+                    showMessage(context.getString(R.string.editor_file_open_error, activeFileName))
+                    ""
+                } else if (file.isFile) {
+                    file.readText()
+                } else {
+                    ""
+                }
+            } catch (_: IOException) {
+                showMessage(context.getString(R.string.editor_file_open_error, activeFileName))
+                ""
+            } catch (_: SecurityException) {
+                showMessage(context.getString(R.string.editor_file_open_error, activeFileName))
+                ""
+            }
+            sourceBuffers = sourceBuffers + (activeFileName to fileContent)
+        }
+    }
+
+    fun executeTreeAction() {
+        val request = treeActionRequest ?: return
+        val requestedName = treeActionName
+        coroutineScope.launch {
+            treeOperationInProgress = true
+            treeActionError = null
+            try {
+                val resultPath = withContext(Dispatchers.IO) {
+                    performProjectTreeAction(
+                        projectRoot = File(projectPath),
+                        item = request.item,
+                        action = request.action,
+                        requestedName = requestedName,
+                    )
+                }
+                val oldPath = request.item.relativePath
+                fun isWithinItem(path: String): Boolean =
+                    path == oldPath || path.startsWith("$oldPath${File.separator}")
+                fun remapPath(path: String): String = when {
+                    path == oldPath -> resultPath ?: path
+                    path.startsWith("$oldPath${File.separator}") && resultPath != null ->
+                        resultPath + path.removePrefix(oldPath)
+                    else -> path
+                }
+
+                when (request.action) {
+                    ProjectTreeAction.NewFile -> {
+                        val path = resultPath ?: return@launch
+                        sourceBuffers = sourceBuffers + (path to "")
+                        openFiles = (openFiles + path).distinct()
+                        activeFileName = path
+                    }
+                    ProjectTreeAction.NewFolder -> Unit
+                    ProjectTreeAction.Rename -> {
+                        openFiles = openFiles.map(::remapPath).distinct()
+                        sourceBuffers = sourceBuffers.entries.associate { (path, content) ->
+                            remapPath(path) to content
+                        }
+                        dirtyFiles = dirtyFiles.map(::remapPath).toSet()
+                        activeFileName = remapPath(activeFileName)
+                    }
+                    ProjectTreeAction.Delete -> {
+                        openFiles = openFiles.filterNot(::isWithinItem)
+                            .ifEmpty { listOf(initialFileName) }
+                        sourceBuffers = sourceBuffers.filterKeys { !isWithinItem(it) }
+                        dirtyFiles = dirtyFiles.filterNot(::isWithinItem).toSet()
+                        if (isWithinItem(activeFileName)) {
+                            activeFileName = openFiles.first()
+                        }
+                    }
+                }
+                treeActionRequest = null
+                treeActionError = null
+                treeRefresh += 1
+            } catch (_: InvalidTreeNameException) {
+                treeActionError = context.getString(R.string.editor_tree_invalid_name)
+            } catch (_: ExistingTreeItemException) {
+                treeActionError = context.getString(R.string.editor_tree_exists_error)
+            } catch (_: IOException) {
+                treeActionError = context.getString(R.string.editor_tree_operation_error)
+            } catch (_: SecurityException) {
+                treeActionError = context.getString(R.string.editor_tree_operation_error)
+            } finally {
+                treeOperationInProgress = false
+            }
         }
     }
 
@@ -262,6 +391,7 @@ fun EditorScreen(
                                     noFilesMessage = context.getString(R.string.editor_no_files),
                                     filesUnavailableMessage = filesUnavailableMessage,
                                     onFileClick = ::openProjectFile,
+                                    onItemAction = ::requestTreeAction,
                                     onReadFailure = { showMessage(filesUnavailableMessage) },
                                 )
                             },
@@ -366,7 +496,11 @@ fun EditorScreen(
                     val source = sourceBuffers[activeFileName].orEmpty()
                     SoraEditor(
                         value = source,
-                        onValueChange = { sourceBuffers = sourceBuffers + (activeFileName to it) },
+                        language = languageForFile(activeFileName, language),
+                        onValueChange = {
+                            sourceBuffers = sourceBuffers + (activeFileName to it)
+                            dirtyFiles = dirtyFiles + activeFileName
+                        },
                         editorReference = soraEditorReference,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -377,6 +511,83 @@ fun EditorScreen(
             }
 
         }
+    }
+
+    treeActionRequest?.let { request ->
+    val isDelete = request.action == ProjectTreeAction.Delete
+    val title = when (request.action) {
+        ProjectTreeAction.NewFile -> R.string.editor_tree_new_file
+        ProjectTreeAction.NewFolder -> R.string.editor_tree_new_folder
+        ProjectTreeAction.Rename -> R.string.editor_tree_rename
+        ProjectTreeAction.Delete -> R.string.editor_tree_delete_title
+    }
+    AlertDialog(
+        onDismissRequest = {
+            if (!treeOperationInProgress) {
+                treeActionRequest = null
+                treeActionError = null
+            }
+        },
+        title = { Text(stringResource(title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (isDelete) {
+                    Text(
+                        stringResource(
+                            R.string.editor_tree_delete_message,
+                            request.item.displayName,
+                        ),
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = treeActionName,
+                        onValueChange = {
+                            treeActionName = it
+                            treeActionError = null
+                        },
+                        label = { Text(stringResource(R.string.editor_tree_name_label)) },
+                        singleLine = true,
+                        enabled = !treeOperationInProgress,
+                    )
+                }
+                treeActionError?.let { error ->
+                    Text(
+                        text = error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !treeOperationInProgress,
+                onClick = ::executeTreeAction,
+            ) {
+                Text(
+                    stringResource(
+                        if (isDelete) R.string.editor_tree_delete
+                        else if (request.action == ProjectTreeAction.Rename) {
+                            R.string.editor_tree_rename
+                        } else {
+                            R.string.editor_tree_create
+                        },
+                    ),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !treeOperationInProgress,
+                onClick = {
+                    treeActionRequest = null
+                    treeActionError = null
+                },
+            ) {
+                Text(stringResource(R.string.editor_tree_cancel))
+            }
+        },
+    )
     }
 
     if (building) {
@@ -400,6 +611,7 @@ fun EditorScreen(
 @Composable
 private fun SoraEditor(
     value: String,
+    language: String,
     onValueChange: (String) -> Unit,
     editorReference: SoraEditorReference,
     modifier: Modifier = Modifier,
@@ -407,12 +619,17 @@ private fun SoraEditor(
     val latestOnValueChange = rememberUpdatedState(onValueChange)
     val applyingValue = remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
+    val codeLanguage = remember(language) { CodeEditorLanguage(language) }
     val editorColorScheme = remember(
         colors.background,
         colors.onSurface,
         colors.onSurfaceVariant,
         colors.primary,
+        colors.primaryContainer,
+        colors.surface,
         colors.surfaceVariant,
+        isDark,
     ) {
         EditorColorScheme().apply {
             setColor(EditorColorScheme.WHOLE_BACKGROUND, colors.background.toArgb())
@@ -425,6 +642,35 @@ private fun SoraEditor(
                 EditorColorScheme.SELECTED_TEXT_BACKGROUND,
                 colors.primary.copy(alpha = 0.35f).toArgb(),
             )
+            setColor(
+                EditorColorScheme.KEYWORD,
+                (if (isDark) Color(0xFFC586C0) else Color(0xFFAF00DB)).toArgb(),
+            )
+            setColor(
+                EditorColorScheme.COMMENT,
+                (if (isDark) Color(0xFF6A9955) else Color(0xFF008000)).toArgb(),
+            )
+            setColor(
+                EditorColorScheme.LITERAL,
+                (if (isDark) Color(0xFFCE9178) else Color(0xFFA31515)).toArgb(),
+            )
+            setColor(
+                EditorColorScheme.OPERATOR,
+                (if (isDark) Color(0xFFD4D4D4) else Color(0xFF383A42)).toArgb(),
+            )
+            setColor(
+                EditorColorScheme.FUNCTION_NAME,
+                (if (isDark) Color(0xFFDCDCAA) else Color(0xFF795E26)).toArgb(),
+            )
+            setColor(
+                EditorColorScheme.IDENTIFIER_NAME,
+                (if (isDark) Color(0xFF4EC9B0) else Color(0xFF267F99)).toArgb(),
+            )
+            setColor(EditorColorScheme.COMPLETION_WND_BACKGROUND, colors.surface.toArgb())
+            setColor(EditorColorScheme.COMPLETION_WND_TEXT_PRIMARY, colors.onSurface.toArgb())
+            setColor(EditorColorScheme.COMPLETION_WND_TEXT_SECONDARY, colors.onSurfaceVariant.toArgb())
+            setColor(EditorColorScheme.COMPLETION_WND_ITEM_CURRENT, colors.primaryContainer.toArgb())
+            setColor(EditorColorScheme.COMPLETION_WND_TEXT_MATCHED, colors.primary.toArgb())
         }
     }
 
@@ -436,6 +682,7 @@ private fun SoraEditor(
                 setLineNumberEnabled(true)
                 setWordwrap(true)
                 colorScheme = editorColorScheme
+                setEditorLanguage(codeLanguage)
                 subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
                     if (!applyingValue.value) {
                         latestOnValueChange.value(text.toString())
@@ -457,6 +704,9 @@ private fun SoraEditor(
             }
             if (editor.colorScheme !== editorColorScheme) {
                 editor.colorScheme = editorColorScheme
+            }
+            if (editor.editorLanguage !== codeLanguage) {
+                editor.setEditorLanguage(codeLanguage)
             }
         },
         onRelease = { editor ->
@@ -532,98 +782,272 @@ private data class ProjectTreeItem(
     var childrenLoaded: Boolean = false,
 )
 
+private enum class ProjectTreeAction {
+    NewFile,
+    NewFolder,
+    Rename,
+    Delete,
+}
+
+private data class ProjectTreeActionRequest(
+    val item: ProjectTreeItem,
+    val action: ProjectTreeAction,
+)
+
+private class InvalidTreeNameException : IOException()
+private class ExistingTreeItemException : IOException()
+
+private fun performProjectTreeAction(
+    projectRoot: File,
+    item: ProjectTreeItem,
+    action: ProjectTreeAction,
+    requestedName: String,
+): String? {
+    val packages = PackageManagement(projectRoot.path)
+    return when (action) {
+        ProjectTreeAction.NewFile, ProjectTreeAction.NewFolder -> {
+            val name = requestedName.trim()
+            if (
+                name.isEmpty() ||
+                name == "." ||
+                name == ".." ||
+                '/' in name ||
+                '\\' in name
+            ) {
+                throw InvalidTreeNameException()
+            }
+            val parentPath = when {
+                item.relativePath.isEmpty() -> ""
+                item.isDirectory -> item.relativePath
+                else -> item.relativePath.substringBeforeLast('/', "")
+            }
+            val targetPath = listOf(parentPath, name).filter(String::isNotEmpty).joinToString("/")
+            try {
+                if (action == ProjectTreeAction.NewFile) {
+                    packages.createFile(targetPath)
+                } else {
+                    packages.createDirectory(targetPath)
+                }
+            } catch (error: IOException) {
+                if (File(projectRoot, targetPath).exists()) {
+                    throw ExistingTreeItemException()
+                }
+                throw error
+            }
+        }
+        ProjectTreeAction.Rename -> {
+            val name = requestedName.trim()
+            if (
+                name.isEmpty() ||
+                name == "." ||
+                name == ".." ||
+                '/' in name ||
+                '\\' in name
+            ) {
+                throw InvalidTreeNameException()
+            }
+            try {
+                packages.rename(item.relativePath, name)
+            } catch (error: IOException) {
+                if (item.relativePath.isEmpty()) throw InvalidTreeNameException()
+                val target = File(projectRoot, item.relativePath).parentFile?.let { File(it, name) }
+                if (target?.exists() == true) throw ExistingTreeItemException()
+                throw error
+            }
+        }
+        ProjectTreeAction.Delete -> {
+            try {
+                packages.remove(item.relativePath)
+            } catch (error: IOException) {
+                if (item.relativePath.isEmpty()) throw InvalidTreeNameException()
+                throw error
+            }
+            null
+        }
+    }
+}
+
 private class ProjectTreeNodeViewHolder(
     private val nodeContext: Context,
     private val activeFileName: String,
     private val primaryColor: Int,
     private val textColor: Int,
     private val mutedColor: Int,
+    private val onFileClick: (String) -> Unit,
+    private val onItemAction: (ProjectTreeItem, ProjectTreeAction) -> Unit,
 ) : TreeNode.BaseNodeViewHolder<ProjectTreeItem>(nodeContext) {
     private var isDirectory = false
     private var directoryExpanded = mutableStateOf(false)
+    private var menuExpanded = mutableStateOf(false)
 
     override fun createNodeView(node: TreeNode, value: ProjectTreeItem): View {
         isDirectory = value.isDirectory
-
         directoryExpanded.value = node.isExpanded
+        menuExpanded.value = false
         return ComposeView(nodeContext).apply {
             setContent {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = (8 + (node.level - 1).coerceAtLeast(0) * 16).dp,
-                            end = 12.dp,
-                            top = 6.dp,
-                            bottom = 6.dp,
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier.size(width = 24.dp, height = 28.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (value.isDirectory) {
-                            Text(
-                                text = "›",
-                                color = Color(mutedColor),
-                                fontSize = 18.sp,
-                                modifier = Modifier.rotate(
-                                    if (directoryExpanded.value) 90f else 0f,
-                                ),
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier.size(width = 28.dp, height = 28.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        when {
-                            value.isPlaceholder -> Unit
-                            value.isDirectory -> Icon(
-                                imageVector = if (directoryExpanded.value) {
-                                    Icons.Filled.FolderOpen
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!value.isDirectory && !value.isPlaceholder) {
+                                    Modifier.clickable {
+                                        onFileClick(value.relativePath)
+                                    }
                                 } else {
-                                    Icons.Filled.Folder
+                                    Modifier
                                 },
-                                contentDescription = null,
-                                tint = Color(primaryColor),
-                                modifier = Modifier.size(20.dp),
                             )
-                            value.file?.extension.equals("py", ignoreCase = true) -> Image(
-                                painter = painterResource(R.drawable.lang_python),
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            else -> Icon(
-                                imageVector = Icons.Filled.Description,
-                                contentDescription = null,
-                                tint = Color(
-                                    if (value.relativePath == activeFileName) {
-                                        primaryColor
-                                    } else {
-                                        mutedColor
+                            .padding(
+                                start = (8 + (node.level - 1).coerceAtLeast(0) * 16).dp,
+                                end = 4.dp,
+                                top = 2.dp,
+                                bottom = 2.dp,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(width = 24.dp, height = 28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (value.isDirectory) {
+                                IconButton(
+                                    onClick = {
+                                        val treeView = getTreeView()
+                                        if (node.isExpanded) {
+                                            treeView.collapseNode(node)
+                                        } else {
+                                            treeView.expandNode(node)
+                                        }
                                     },
-                                ),
-                                modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(24.dp),
+                                ) {
+                                    Text(
+                                        text = "›",
+                                        color = Color(mutedColor),
+                                        fontSize = 18.sp,
+                                        modifier = Modifier
+                                            .rotate(
+                                                if (directoryExpanded.value) 90f else 0f,
+                                            )
+                                            .semantics {
+                                                contentDescription = nodeContext.getString(
+                                                    R.string.editor_tree_toggle_folder,
+                                                )
+                                            },
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier.size(width = 28.dp, height = 28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                value.isPlaceholder -> Unit
+                                value.isDirectory -> Icon(
+                                    imageVector = if (directoryExpanded.value) {
+                                        Icons.Filled.FolderOpen
+                                    } else {
+                                        Icons.Filled.Folder
+                                    },
+                                    contentDescription = null,
+                                    tint = Color(primaryColor),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                value.file?.extension.equals("py", ignoreCase = true) -> Image(
+                                    painter = painterResource(R.drawable.lang_python),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Filled.Description,
+                                    contentDescription = null,
+                                    tint = Color(
+                                        if (value.relativePath == activeFileName) {
+                                            primaryColor
+                                        } else {
+                                            mutedColor
+                                        },
+                                    ),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = value.displayName,
+                            color = Color(
+                                when {
+                                    value.isPlaceholder -> mutedColor
+                                    !value.isDirectory && value.relativePath == activeFileName ->
+                                        primaryColor
+                                    else -> textColor
+                                },
+                            ),
+                            fontSize = if (value.isPlaceholder) 12.sp else 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!value.isPlaceholder) {
+                            IconButton(onClick = { menuExpanded.value = true }) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = nodeContext.getString(
+                                        R.string.editor_tree_actions,
+                                    ),
+                                    tint = Color(mutedColor),
+                                )
+                            }
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded.value,
+                        onDismissRequest = { menuExpanded.value = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_tree_new_file)) },
+                            onClick = {
+                                menuExpanded.value = false
+                                onItemAction(value, ProjectTreeAction.NewFile)
+                            },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_tree_new_folder)) },
+                            onClick = {
+                                menuExpanded.value = false
+                                onItemAction(value, ProjectTreeAction.NewFolder)
+                            },
+                        )
+                        if (value.relativePath.isNotEmpty()) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.editor_tree_rename)) },
+                                onClick = {
+                                    menuExpanded.value = false
+                                    onItemAction(value, ProjectTreeAction.Rename)
+                                },
+                            )
+                                HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.editor_tree_delete)) },
+                                onClick = {
+                                    menuExpanded.value = false
+                                    onItemAction(value, ProjectTreeAction.Delete)
+                                },
                             )
                         }
                     }
-                    Text(
-                        text = value.displayName,
-                        color = Color(
-                            when {
-                                value.isPlaceholder -> mutedColor
-                                !value.isDirectory && value.relativePath == activeFileName ->
-                                    primaryColor
-                                else -> textColor
-                            },
-                        ),
-                        fontSize = if (value.isPlaceholder) 12.sp else 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                }
+                setOnLongClickListener {
+                    if (!value.isPlaceholder) {
+                        menuExpanded.value = true
+                        true
+                    } else {
+                        false
+                    }
                 }
             }
         }
@@ -647,17 +1071,22 @@ private fun createProjectTreeView(
     noFilesMessage: String,
     filesUnavailableMessage: String,
     onFileClick: (String) -> Unit,
+    onItemAction: (ProjectTreeItem, ProjectTreeAction) -> Unit,
     onReadFailure: () -> Unit,
 ): View {
-    fun createNode(item: ProjectTreeItem) = TreeNode(item).setViewHolder(
-        ProjectTreeNodeViewHolder(
-            context,
-            activeFileName,
-            primaryColor,
-            textColor,
-            mutedColor,
-        ),
-    )
+    fun createNode(item: ProjectTreeItem) = TreeNode(item)
+        .setExpanded(item.isDirectory)
+        .setViewHolder(
+            ProjectTreeNodeViewHolder(
+                context,
+                activeFileName,
+                primaryColor,
+                textColor,
+                mutedColor,
+                onFileClick,
+                onItemAction,
+            ),
+        )
 
     val root = TreeNode.root()
     val projectItem = ProjectTreeItem(
@@ -666,51 +1095,27 @@ private fun createProjectTreeView(
         displayName = projectName,
         isDirectory = true,
     )
-    val projectNode = createNode(projectItem).setExpanded(true)
+    val projectNode = createNode(projectItem)
     root.addChild(projectNode)
 
-    val tree = AndroidTreeView(context, root).apply {
-        setUseAutoToggle(false)
-        setDefaultNodeClickListener { node, value ->
-            val item = value as? ProjectTreeItem
-            if (item != null && !item.isPlaceholder) {
-                if (item.isDirectory) {
-                    if (node.isExpanded) {
-                        collapseNode(node)
-                    } else {
-                        addProjectTreeChildren(
-                            parentNode = node,
-                            projectRoot = projectRoot,
-                            tree = this,
-                            noFilesMessage = noFilesMessage,
-                            filesUnavailableMessage = filesUnavailableMessage,
-                            onReadFailure = onReadFailure,
-                            createNode = ::createNode,
-                        )
-                        expandNode(node)
-                    }
-                } else {
-                    onFileClick(item.relativePath)
-                }
-            }
-        }
-    }
     addProjectTreeChildren(
         parentNode = projectNode,
         projectRoot = projectRoot,
-        tree = null,
         noFilesMessage = noFilesMessage,
         filesUnavailableMessage = filesUnavailableMessage,
         onReadFailure = onReadFailure,
         createNode = ::createNode,
     )
+
+    val tree = AndroidTreeView(context, root).apply {
+        setUseAutoToggle(false)
+    }
     return tree.view
 }
 
 private fun addProjectTreeChildren(
     parentNode: TreeNode,
     projectRoot: File,
-    tree: AndroidTreeView?,
     noFilesMessage: String,
     filesUnavailableMessage: String,
     onReadFailure: () -> Unit,
@@ -767,10 +1172,20 @@ private fun addProjectTreeChildren(
     }
 
     childNodes.forEach { child ->
-        if (tree == null) {
-            parentNode.addChild(child)
-        } else {
-            tree.addNode(parentNode, child)
+        parentNode.addChild(child)
+        val childItem = child.value as? ProjectTreeItem
+        if (
+            childItem?.isDirectory == true &&
+            childItem.file?.let { !Files.isSymbolicLink(it.toPath()) } == true
+        ) {
+            addProjectTreeChildren(
+                parentNode = child,
+                projectRoot = projectRoot,
+                noFilesMessage = noFilesMessage,
+                filesUnavailableMessage = filesUnavailableMessage,
+                onReadFailure = onReadFailure,
+                createNode = createNode,
+            )
         }
     }
 }
@@ -783,4 +1198,14 @@ private fun defaultFileName(language: String): String = when (language.lowercase
     "typescript" -> "index.ts"
     else -> "main.txt"
 }
+
+private fun languageForFile(fileName: String, projectLanguage: String): String =
+    when (File(fileName).extension.lowercase()) {
+        "py" -> "Python"
+        "kt", "kts" -> "Kotlin"
+        "java" -> "Java"
+        "js", "mjs", "cjs" -> "JavaScript"
+        "ts", "tsx" -> "TypeScript"
+        else -> projectLanguage
+    }
 

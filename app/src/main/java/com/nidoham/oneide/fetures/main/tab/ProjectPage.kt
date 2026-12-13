@@ -941,6 +941,11 @@ private fun inferProjectLanguage(projectDirectory: File): String {
     }
 }
 
+private fun projectLanguageLogo(language: String): Int? = when (language.lowercase()) {
+    "python" -> R.drawable.lang_python
+    else -> null
+}
+
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun ProjectListItem(
@@ -967,11 +972,20 @@ private fun ProjectListItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.FolderOpen,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
+                val languageLogo = projectLanguageLogo(project.language)
+                if (languageLogo != null) {
+                    Image(
+                        painter = painterResource(languageLogo),
+                        contentDescription = null,
+                        modifier = Modifier.size(40.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.FolderOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = project.name,
